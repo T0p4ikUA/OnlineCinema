@@ -5,16 +5,22 @@ description = ""
 authors = [
     {name = "Tymur",email = "t.balenko12008@gmail.com"}
 ]
-requires-python = "^3.12"
+requires-python = ">=3.12,<4.0"
 dependencies = [
     "fastapi (>=0.168.3,<0.169.0)",
     "uvicorn[standard] (>=0.58.0,<0.59.0)",
-    "sqlalchemy (>=2.1.10,<3.0.0)",
+    "sqlalchemy[asyncio] (>=2.1.10,<3.0.0)",
     "asyncpg (>=0.32.0,<0.33.0)",
     "alembic (>=1.20.1,<2.0.0)",
     "pydantic-settings (>=2.16.4,<3.0.0)",
     "pydantic[email] (>=2.14.4,<3.0.0)",
-    "python-multipart (>=0.0.37,<0.0.38)"
+    "python-multipart (>=0.0.37,<0.0.38)",
+    "greenlet (>=3.5.6,<4.0.0)",
+    "celery[redis] (>=5.7.0,<6.0.0)",
+    "bcrypt (>=5.1.0,<6.0.0)",
+    "boto3 (>=1.45.5,<2.0.0)",
+    "stripe (>=17.2.0,<18.0.0)",
+    "pyjwt (>=2.15.1,<3.0.0)"
 ]
 
 
@@ -38,14 +44,19 @@ dev = [
 
 [tool.black]
 line-length = 88
+extend-exclude = "alembic/versions"
 
 [tool.isort]
 profile = "black"
+known_first_party = ["online_cinema"]
+skip_glob = ["alembic/versions/*"]
 
 [tool.mypy]
 python_version = "3.12"
 ignore_missing_imports = true
 plugins = ["pydantic.mypy"]
+explicit_package_bases = true
+mypy_path = "."
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
