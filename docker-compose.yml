@@ -5,10 +5,11 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: [ "CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}" ]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 30
+      start_period: 30s
 
   redis:
     image: redis:7-alpine
@@ -53,7 +54,7 @@ services:
     build: .
     command: >
       sh -c "alembic upgrade head &&
-             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+             uvicorn online_cinema.main:app --host 0.0.0.0 --port 8000 --reload"
     env_file: .env
     ports:
       - "8000:8000"
@@ -67,7 +68,7 @@ services:
 
   celery_worker:
     build: .
-    command: celery -A app.core.celery_app.celery_app worker -l info
+    command: celery -A online_cinema.core.celery_app.celery_app worker -l info
     env_file: .env
     volumes:
       - .:/app
@@ -79,7 +80,7 @@ services:
 
   celery_beat:
     build: .
-    command: celery -A app.core.celery_app.celery_app beat -l info
+    command: celery -A online_cinema.core.celery_app.celery_app beat -l info
     env_file: .env
     volumes:
       - .:/app

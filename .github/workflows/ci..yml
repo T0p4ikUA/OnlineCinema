@@ -8,6 +8,22 @@ on:
 jobs:
   quality:
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: cinema
+          POSTGRES_PASSWORD: cinema
+          POSTGRES_DB: cinema_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cinema"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     steps:
       - uses: actions/checkout@v4
 
@@ -16,7 +32,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install Poetry
-        run: pip install "poetry==1.8.3"
+        run: pip install "poetry>=2.0,<3"
 
       - name: Cache virtualenv
         uses: actions/cache@v4
@@ -34,18 +50,20 @@ jobs:
         run: poetry run isort --check .
 
       - name: Flake8
-        run: poetry run flake8 app tests
+        run: poetry run flake8 online_cinema tests
 
       - name: Mypy
-        run: poetry run mypy app
+        run: poetry run mypy online_cinema
 
       - name: Pytest
         env:
           POSTGRES_USER: cinema
           POSTGRES_PASSWORD: cinema
-          POSTGRES_DB: cinema
+          POSTGRES_DB: cinema_test
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: 5432
           SECRET_KEY: ci-secret
           MINIO_ENDPOINT: http://localhost:9000
           MINIO_ROOT_USER: minioadmin
           MINIO_ROOT_PASSWORD: minioadmin
-        run: poetry run pytest --cov=app
+        run: poetry run pytest --cov=online_cinema
