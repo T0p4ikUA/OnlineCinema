@@ -55,6 +55,8 @@ skip_glob = ["alembic/versions/*"]
 python_version = "3.12"
 ignore_missing_imports = true
 plugins = ["pydantic.mypy"]
+explicit_package_bases = true
+mypy_path = "."
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
