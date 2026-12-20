@@ -21,3 +21,24 @@ def send_activation_email(email: str, token: str) -> None:
             f"The link is valid for {settings.ACTIVATION_TOKEN_EXPIRE_HOURS} hours."
         ),
     )
+
+
+@celery_app.task(
+    autoretry_for=(OSError, smtplib.SMTPException),
+    retry_backoff=True,
+    max_retries=3,
+)
+def send_password_reset_email(email: str, token: str) -> None:
+    send_email(
+        to=email,
+        subject="Reset your password",
+        body=(
+            "We received a request to reset your password.\n\n"
+            "Send this token to POST "
+            f"{settings.BASE_URL}/api/v1/accounts/reset-password together "
+            "with your new password:\n\n"
+            f"{token}\n\n"
+            f"The token is valid for {settings.PASSWORD_RESET_TOKEN_EXPIRE_HOURS} "
+            "hour(s). If you did not request this, ignore this email."
+        ),
+    )
