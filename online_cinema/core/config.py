@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     STRIPE_SECRET_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
 
+    PASSWORD_RESET_TOKEN_EXPIRE_HOURS: int = 1
+    MINIO_PUBLIC_URL: str = "http://localhost:9000"
+    AVATAR_MAX_SIZE_MB: int = 2
+
     @property
     def database_url(self) -> str:
         return (
