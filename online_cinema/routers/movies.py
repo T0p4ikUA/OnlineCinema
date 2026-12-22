@@ -1,17 +1,19 @@
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from online_cinema.core.deps import require_role
 from online_cinema.db.session import get_db
 from online_cinema.models import (
+    CartItem,
     Certification,
     Director,
     Genre,
     Movie,
+    OrderItem,
     Star,
     User,
     UserGroupEnum,
@@ -29,6 +31,7 @@ from online_cinema.services.movies import (
     apply_filters,
     fetch_page,
 )
+from online_cinema.services.purchases import purchased_movie_ids
 
 router = APIRouter(prefix="/api/v1/movies", tags=["movies"])
 moderator = require_role(UserGroupEnum.MODERATOR)
@@ -158,9 +161,35 @@ async def update_movie(
 @router.delete("/{movie_id}", status_code=204)
 async def delete_movie(
     movie_id: int,
+    force: bool = Query(
+        False, description="Delete even if the movie is in users' carts"
+    ),
     _: User = Depends(moderator),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     movie = await _get_movie(db, movie_id)
-    await db.delete(movie)
-    await db.commit()
+
+    bought = await db.scalar(
+        purchased_movie_ids().where(OrderItem.movie_id == movie_id).limit(1)
+    )
+    if bought is not None:
+        raise HTTPException(
+            409, "Movie was purchased by at least one user and cannot be deleted"
+        )
+
+    in_carts = await db.scalar(
+        select(func.count(CartItem.id)).where(CartItem.movie_id == movie_id)
+    )
+    if in_carts and not force:
+        raise HTTPException(
+            409,
+            f"Movie is in {in_carts} user cart(s). "
+            "Repeat the request with force=true to delete it anyway",
+        )
+
+    try:
+        await db.delete(movie)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "Movie is referenced by orders and cannot be deleted")
