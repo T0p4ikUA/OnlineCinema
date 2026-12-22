@@ -4,10 +4,15 @@ from online_cinema.routers import (
     accounts,
     admin,
     auth,
+    cart,
+    comments,
+    favourites,
     health,
     movies,
+    notifications,
     profile,
     reference,
+    social,
 )
 
 app = FastAPI(title="Online Cinema API", version="0.1.0")
@@ -21,3 +26,10 @@ app.include_router(reference.genres_router)
 app.include_router(reference.stars_router)
 app.include_router(reference.directors_router)
 app.include_router(reference.certifications_router)
+app.include_router(social.router)
+app.include_router(comments.router)
+app.include_router(favourites.router)
+app.include_router(notifications.router)
+app.include_router(cart.router)
+app.include_router(cart.purchases_router)
+app.include_router(cart.admin_router)

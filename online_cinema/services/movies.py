@@ -1,6 +1,8 @@
 import math
-from typing import Any, Literal
+from dataclasses import dataclass
+from typing import Any, Literal, cast
 
+from fastapi import HTTPException, Query
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
@@ -84,3 +86,50 @@ async def fetch_page(
         "per_page": per_page,
         "total_pages": math.ceil(total / per_page),
     }
+
+
+async def ensure_movie_exists(db: AsyncSession, movie_id: int) -> Movie:
+    movie = await db.get(Movie, movie_id)
+    if movie is None:
+        raise HTTPException(404, "Movie not found")
+    return movie
+
+
+@dataclass
+class CatalogParams:
+
+    page: int = Query(1, ge=1)
+    per_page: int = Query(10, ge=1, le=100)
+    year_from: int | None = Query(None, ge=1888)
+    year_to: int | None = Query(None, le=2100)
+    imdb_min: float | None = Query(None, ge=0, le=10)
+    imdb_max: float | None = Query(None, ge=0, le=10)
+    genre_id: int | None = None
+    search: str | None = Query(None, max_length=100)
+    sort_by: SortBy = "year"
+    order: Order = "desc"
+
+
+async def fetch_catalog(
+    db: AsyncSession,
+    stmt: Select[Movie] | Select[tuple[Movie]],
+    params: Any,
+) -> dict[str, Any]:
+    typed_stmt = cast(Select[tuple[Movie]], stmt)
+    filtered_stmt = apply_filters(
+        typed_stmt,
+        year_from=params.year_from,
+        year_to=params.year_to,
+        imdb_min=params.imdb_min,
+        imdb_max=params.imdb_max,
+        genre_id=params.genre_id,
+        search=params.search,
+    )
+    return await fetch_page(
+        db,
+        filtered_stmt,
+        sort_by=params.sort_by,
+        order=params.order,
+        page=params.page,
+        per_page=params.per_page,
+    )
