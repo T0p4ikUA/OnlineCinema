@@ -58,7 +58,7 @@ async def create_checkout_session(
                 "?session_id={CHECKOUT_SESSION_ID}"
             ),
             "cancel_url": f"{settings.BASE_URL}"
-                          f"/api/v1/payments/cancel?order_id={order_id}",
+            f"/api/v1/payments/cancel?order_id={order_id}",
             "expires_at": int(time.time()) + settings.CHECKOUT_EXPIRE_MINUTES * 60,
         }
         session = stripe.checkout.Session.create(**params)
