@@ -24,6 +24,11 @@ from online_cinema.models.orders import (  # noqa: F401
     OrderItem,
     OrderStatusEnum,
 )
+from online_cinema.models.payments import (  # noqa: F401
+    Payment,
+    PaymentItem,
+    PaymentStatusEnum,
+)
 from online_cinema.models.social import (  # noqa: F401
     Comment,
     CommentLike,
