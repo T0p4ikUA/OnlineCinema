@@ -47,7 +47,9 @@ async def _locked_order(db: AsyncSession, order_id: int) -> Order | None:
     )
 
 
-async def fulfill_checkout(db: AsyncSession, session: dict[str, Any]) -> Fulfilled | None:
+async def fulfill_checkout(
+    db: AsyncSession, session: dict[str, Any]
+) -> Fulfilled | None:
     if session.get("payment_status") != "paid":
         return None
     order_id = _order_id(session)
@@ -92,9 +94,7 @@ async def fulfill_checkout(db: AsyncSession, session: dict[str, Any]) -> Fulfill
         )
     )
     user = await db.get(User, order.user_id)
-    result = Fulfilled(
-        email=user.email if user else "", order_id=order.id, total=total
-    )
+    result = Fulfilled(email=user.email if user else "", order_id=order.id, total=total)
     await db.commit()
     return result
 

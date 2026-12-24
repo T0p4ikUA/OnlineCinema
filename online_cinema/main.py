@@ -10,11 +10,11 @@ from online_cinema.routers import (
     health,
     movies,
     notifications,
+    orders,
+    payments,
     profile,
     reference,
     social,
-    orders,
-    payments,
 )
 
 app = FastAPI(title="Online Cinema API", version="0.1.0")

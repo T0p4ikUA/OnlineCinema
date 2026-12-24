@@ -18,6 +18,7 @@ T = TypeVar("T")
 class PaymentProviderError(Exception):
     """Stripe is unavailable or defused your request."""
 
+
 def to_cents(amount: Decimal) -> int:
     return int((amount * 100).to_integral_value())
 
@@ -56,7 +57,8 @@ async def create_checkout_session(
                 f"{settings.BASE_URL}/api/v1/payments/success"
                 "?session_id={CHECKOUT_SESSION_ID}"
             ),
-            "cancel_url": f"{settings.BASE_URL}/api/v1/payments/cancel?order_id={order_id}",
+            "cancel_url": f"{settings.BASE_URL}"
+            f"/api/v1/payments/cancel?order_id={order_id}",
             "expires_at": int(time.time()) + settings.CHECKOUT_EXPIRE_MINUTES * 60,
         }
         session = stripe.checkout.Session.create(**params)
