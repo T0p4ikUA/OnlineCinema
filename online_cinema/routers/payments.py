@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import selectinload
 
 from online_cinema.core.deps import get_current_user, require_role
 from online_cinema.db.session import get_db
@@ -45,8 +45,10 @@ admin_router = APIRouter(prefix="/api/v1/admin/payments", tags=["admin"])
 
 moderator = require_role(UserGroupEnum.MODERATOR)
 
-PAYMENT_LOAD = selectinload(Payment.items).joinedload(PaymentItem.order_item).joinedload(
-    OrderItem.movie
+PAYMENT_LOAD = (
+    selectinload(Payment.items)
+    .joinedload(PaymentItem.order_item)
+    .joinedload(OrderItem.movie)
 )
 
 

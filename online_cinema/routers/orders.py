@@ -106,8 +106,7 @@ async def create_order(
         status=OrderStatusEnum.PENDING,
         total_amount=sum((i.movie.price for i in chosen), Decimal("0.00")),
         items=[
-            OrderItem(movie_id=i.movie_id, price_at_order=i.movie.price)
-            for i in chosen
+            OrderItem(movie_id=i.movie_id, price_at_order=i.movie.price) for i in chosen
         ],
     )
     db.add(order)
