@@ -34,3 +34,8 @@ from online_cinema.models.social import (  # noqa: F401
     NotificationTypeEnum,
     ReactionEnum,
 )
+from online_cinema.models.payments import (  # noqa: F401
+    Payment,
+    PaymentItem,
+    PaymentStatusEnum,
+)
