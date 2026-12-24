@@ -32,6 +32,8 @@ class Settings(BaseSettings):
 
     STRIPE_SECRET_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
+    STRIPE_CURRENCY: str = "usd"
+    CHECKOUT_EXPIRE_MINUTES: int = 60
 
     PASSWORD_RESET_TOKEN_EXPIRE_HOURS: int = 1
     MINIO_PUBLIC_URL: str = "http://localhost:9000"

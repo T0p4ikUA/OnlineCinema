@@ -42,3 +42,20 @@ def send_password_reset_email(email: str, token: str) -> None:
             "hour(s). If you did not request this, ignore this email."
         ),
     )
+
+
+@celery_app.task(
+    autoretry_for=(OSError, smtplib.SMTPException),
+    retry_backoff=True,
+    max_retries=3,
+)
+def send_payment_confirmation_email(email: str, order_id: int, total: str) -> None:
+    send_email(
+        to=email,
+        subject=f"Payment confirmation for order #{order_id}",
+        body=(
+            "Thank you for your purchase!\n\n"
+            f"Order #{order_id} has been paid, total: {total}.\n"
+            "Your movies are now available in your purchases."
+        ),
+    )
