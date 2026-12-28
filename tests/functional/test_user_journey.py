@@ -57,10 +57,9 @@ async def test_registration_to_purchase_journey(
         ids[name] = created.json()["id"]
 
     creds = {"email": "fan@example.com", "password": "Str0ng!Pass"}
-    assert (await client.post(
-        "/api/v1/accounts/register",
-        json=creds
-    )).status_code == 201
+    assert (
+        await client.post("/api/v1/accounts/register", json=creds)
+    ).status_code == 201
     early = await client.post("/api/v1/accounts/login", json=creds)
     assert early.status_code == 403  # акаунт ще не активовано
     activation_token = sent_emails[-1][1]
@@ -74,17 +73,11 @@ async def test_registration_to_purchase_journey(
 
     found = await client.get(
         "/api/v1/movies",
-        params={
-            "genre_id": action,
-            "imdb_min": 8,
-            "sort_by": "year"
-        },
+        params={"genre_id": action, "imdb_min": 8, "sort_by": "year"},
     )
     assert [m["name"] for m in found.json()["items"]] == ["Inception"]
     genres = {
-        g["name"]: g["movie_count"] for g in (await client.get(
-            "/api/v1/genres")
-        ).json()
+        g["name"]: g["movie_count"] for g in (await client.get("/api/v1/genres")).json()
     }
     assert genres == {"Action": 2, "Drama": 1}
 

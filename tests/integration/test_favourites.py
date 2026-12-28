@@ -35,9 +35,7 @@ async def test_favorites_flow(
     )
     assert _names(by_year) == ["Heat", "Inception"]
     searched = await client.get(
-        FAVORITES,
-        headers=headers,
-        params={"search": "inception"}
+        FAVORITES, headers=headers, params={"search": "inception"}
     )
     assert _names(searched) == ["Inception"]
     filtered = await client.get(FAVORITES, headers=headers, params={"year_from": 2000})
