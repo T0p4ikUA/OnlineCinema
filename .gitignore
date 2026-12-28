@@ -27,7 +27,6 @@ share/python-wheels/
 MANIFEST
 
 .git/
-tests/
 celerybeat-schedule*
 .dockerignore
 
