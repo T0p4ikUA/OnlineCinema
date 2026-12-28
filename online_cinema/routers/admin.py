@@ -39,6 +39,7 @@ async def list_users(
     _: User = Depends(admin_only),
     db: AsyncSession = Depends(get_db),
 ) -> list[AdminUserResponse]:
+    """List users (admin only)."""
     result = await db.scalars(
         select(User)
         .options(joinedload(User.group))
@@ -56,6 +57,7 @@ async def change_group(
     admin: User = Depends(admin_only),
     db: AsyncSession = Depends(get_db),
 ) -> AdminUserResponse:
+    """Change a user's group (admin only)."""
     if user_id == admin.id:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "You cannot change your own group"
@@ -75,6 +77,7 @@ async def activate_user(
     _: User = Depends(admin_only),
     db: AsyncSession = Depends(get_db),
 ) -> AdminUserResponse:
+    """Manually activate a user account (admin only)."""
     user = await _get_user(db, user_id)
     user.is_active = True
     await db.execute(delete(ActivationToken).where(ActivationToken.user_id == user.id))

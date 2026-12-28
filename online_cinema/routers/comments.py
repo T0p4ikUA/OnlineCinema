@@ -44,6 +44,7 @@ async def list_comments(
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ) -> list[CommentResponse]:
+    """List comments of a movie with their like counts."""
     await ensure_movie_exists(db, movie_id)
     likes = (
         select(func.count(CommentLike.id))
@@ -73,6 +74,7 @@ async def add_comment(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CommentResponse:
+    """Add a comment or a reply to a movie."""
     await ensure_movie_exists(db, movie_id)
 
     parent_owner_id: int | None = None
@@ -109,6 +111,7 @@ async def delete_comment(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
+    """Delete a comment (author or moderator)."""
     comment = await db.get(Comment, comment_id)
     if comment is None:
         raise HTTPException(404, "Comment not found")
@@ -125,6 +128,7 @@ async def like_comment(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
+    """Like a comment; its author gets a notification."""
     comment = await db.get(Comment, comment_id)
     if comment is None:
         raise HTTPException(404, "Comment not found")
@@ -158,6 +162,7 @@ async def unlike_comment(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
+    """Remove your like from a comment."""
     await db.execute(
         delete(CommentLike).where(
             CommentLike.comment_id == comment_id, CommentLike.user_id == user.id

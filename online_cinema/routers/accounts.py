@@ -33,6 +33,7 @@ def _new_activation_token(user_id: int) -> ActivationToken:
 async def register(
     data: UserRegisterRequest, db: AsyncSession = Depends(get_db)
 ) -> User:
+    """Register a new account; an activation link is sent by email."""
     email = data.email.lower()
 
     if await db.scalar(select(User.id).where(User.email == email)):
@@ -66,6 +67,7 @@ async def register(
 
 @router.get("/activate", response_model=MessageResponse)
 async def activate(token: str, db: AsyncSession = Depends(get_db)) -> MessageResponse:
+    """Activate an account with the token from the activation email."""
     row = await db.scalar(select(ActivationToken).where(ActivationToken.token == token))
     if row is None:
         raise HTTPException(400, "Invalid activation token")
@@ -86,6 +88,7 @@ async def activate(token: str, db: AsyncSession = Depends(get_db)) -> MessageRes
 async def resend_activation(
     data: ResendActivationRequest, db: AsyncSession = Depends(get_db)
 ) -> MessageResponse:
+    """Send a new activation link if the previous one expired."""
     user = await db.scalar(select(User).where(User.email == data.email.lower()))
 
     if user is not None and not user.is_active:

@@ -63,6 +63,7 @@ async def _cart_view(db: AsyncSession, cart: Cart | None) -> CartResponse:
 async def view_cart(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> CartResponse:
+    """Show the cart with the total price."""
     return await _cart_view(db, await _find_cart(db, user.id))
 
 
@@ -72,6 +73,7 @@ async def add_to_cart(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CartResponse:
+    """Add a movie to the cart unless it is already purchased."""
     movie = await ensure_movie_exists(db, data.movie_id)
     if await is_purchased(db, user.id, movie.id):
         raise HTTPException(409, "You have already purchased this movie")
@@ -97,6 +99,7 @@ async def remove_from_cart(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
+    """Remove a movie from the cart."""
     cart = await _find_cart(db, user.id)
     if cart is None:
         raise HTTPException(404, "Movie is not in your cart")
@@ -114,6 +117,7 @@ async def remove_from_cart(
 async def clear_cart(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> None:
+    """Remove every movie from the cart."""
     cart = await _find_cart(db, user.id)
     if cart is not None:
         await db.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
@@ -126,6 +130,7 @@ async def list_purchases(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    """List purchased movies with search, filters and sorting."""
     stmt = select(Movie).where(Movie.id.in_(purchased_movie_ids(user.id)))
     return await fetch_catalog(db, stmt, params)
 
@@ -137,6 +142,7 @@ async def list_carts(
     _: User = Depends(moderator),
     db: AsyncSession = Depends(get_db),
 ) -> list[AdminCartSummary]:
+    """List users' carts (moderator)."""
     rows = await db.execute(
         select(Cart.user_id, User.email, func.count(CartItem.id))
         .select_from(Cart)
@@ -158,6 +164,7 @@ async def user_cart(
     _: User = Depends(moderator),
     db: AsyncSession = Depends(get_db),
 ) -> CartResponse:
+    """Show a user's cart (moderator)."""
     if await db.get(User, user_id) is None:
         raise HTTPException(404, "User not found")
     return await _cart_view(db, await _find_cart(db, user_id))

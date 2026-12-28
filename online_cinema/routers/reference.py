@@ -40,6 +40,7 @@ def build_reference_router(
             limit: int = Query(50, ge=1, le=200),
             db: AsyncSession = Depends(get_db),
         ) -> list[Any]:
+            """List reference items sorted by name."""
             rows = await db.scalars(
                 select(model).order_by(model.name).offset(skip).limit(limit)
             )
@@ -47,6 +48,7 @@ def build_reference_router(
 
     @router.get("/{item_id}", response_model=NamedItem)
     async def get_item(item_id: int, db: AsyncSession = Depends(get_db)) -> Any:
+        """Return a reference item by id."""
         return await get_or_404(db, item_id)
 
     @router.post("", response_model=NamedItem, status_code=201)
@@ -55,6 +57,7 @@ def build_reference_router(
         _: User = Depends(moderator),
         db: AsyncSession = Depends(get_db),
     ) -> Any:
+        """Create a reference item (moderator)."""
         item = model(name=data.name.strip())
         db.add(item)
         try:
@@ -71,6 +74,7 @@ def build_reference_router(
         _: User = Depends(moderator),
         db: AsyncSession = Depends(get_db),
     ) -> Any:
+        """Rename a reference item (moderator)."""
         item = await get_or_404(db, item_id)
         item.name = data.name.strip()
         try:
@@ -86,6 +90,7 @@ def build_reference_router(
         _: User = Depends(moderator),
         db: AsyncSession = Depends(get_db),
     ) -> None:
+        """Delete a reference item (moderator)."""
         item = await get_or_404(db, item_id)
         try:
             await db.delete(item)
@@ -111,6 +116,7 @@ certifications_router = build_reference_router(
 
 @genres_router.get("", response_model=list[GenreWithCount])
 async def list_genres(db: AsyncSession = Depends(get_db)) -> list[GenreWithCount]:
+    """List genres with the number of movies in each."""
     stmt = (
         select(Genre.id, Genre.name, func.count(movie_genres.c.movie_id))
         .outerjoin(movie_genres, movie_genres.c.genre_id == Genre.id)

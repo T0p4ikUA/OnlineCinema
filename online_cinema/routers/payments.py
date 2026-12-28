@@ -69,6 +69,7 @@ async def pay_order(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CheckoutResponse:
+    """Create a Stripe Checkout session for a pending order."""
     order = await load_order(db, order_id, user.id)
     if order.status != OrderStatusEnum.PENDING:
         raise HTTPException(409, f"Order is {order.status.value.lower()}")
@@ -129,6 +130,7 @@ async def refund_order(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> OrderResponse:
+    """Request a refund for a paid order."""
     order = await load_order(db, order_id, user.id)
     if order.status != OrderStatusEnum.PAID:
         raise HTTPException(409, "Only paid orders can be refunded")
@@ -157,6 +159,7 @@ async def payment_history(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[PaymentResponse]:
+    """List your payments."""
     stmt = select(Payment).where(Payment.user_id == user.id)
     if status is not None:
         stmt = stmt.where(Payment.status == status)
@@ -171,6 +174,7 @@ async def payment_history(
 
 @router.get("/payments/success", response_model=PaymentResultResponse)
 async def payment_success(session_id: str | None = None) -> PaymentResultResponse:
+    """Page shown after a successful Stripe checkout."""
     return PaymentResultResponse(
         message="Thank you! Your payment is being confirmed. You will receive an "
         "email as soon as the order is paid"
@@ -179,6 +183,7 @@ async def payment_success(session_id: str | None = None) -> PaymentResultRespons
 
 @router.get("/payments/cancel", response_model=PaymentResultResponse)
 async def payment_canceled(order_id: int | None = None) -> PaymentResultResponse:
+    """Page shown when checkout is canceled, with hints."""
     return PaymentResultResponse(
         message="The payment was not completed",
         recommendations=[
@@ -195,6 +200,7 @@ async def payment_canceled(order_id: int | None = None) -> PaymentResultResponse
 async def stripe_webhook(
     request: Request, db: AsyncSession = Depends(get_db)
 ) -> dict[str, str]:
+    """Stripe webhook: confirms payments, expirations and refunds."""
     payload = await request.body()
     try:
         event = parse_webhook(payload, request.headers.get("stripe-signature"))
@@ -231,6 +237,7 @@ async def admin_list_payments(
     _: User = Depends(moderator),
     db: AsyncSession = Depends(get_db),
 ) -> list[PaymentResponse]:
+    """List all payments with filters (moderator)."""
     stmt = select(Payment)
     if user_id is not None:
         stmt = stmt.where(Payment.user_id == user_id)

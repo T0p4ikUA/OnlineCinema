@@ -19,6 +19,7 @@ async def list_notifications(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[Notification]:
+    """List your notifications."""
     stmt = select(Notification).where(Notification.user_id == user.id)
     if unread_only:
         stmt = stmt.where(Notification.is_read.is_(False))
@@ -34,6 +35,7 @@ async def list_notifications(
 async def read_all(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> MessageResponse:
+    """Mark all notifications as read."""
     await db.execute(
         update(Notification)
         .where(Notification.user_id == user.id, Notification.is_read.is_(False))
@@ -49,6 +51,7 @@ async def read_one(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
+    """Mark one notification as read."""
     note = await db.scalar(
         select(Notification).where(
             Notification.id == notification_id, Notification.user_id == user.id

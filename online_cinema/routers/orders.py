@@ -47,6 +47,7 @@ moderator = require_role(UserGroupEnum.MODERATOR)
 async def create_order(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> OrderCreateResponse:
+    """Create an order from the cart; unavailable movies are skipped."""
     cart = await db.scalar(select(Cart).where(Cart.user_id == user.id))
     cart_items: list[CartItem] = []
     if cart is not None:
@@ -123,6 +124,7 @@ async def list_orders(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[OrderResponse]:
+    """List your orders."""
     stmt = select(Order).where(Order.user_id == user.id)
     if status is not None:
         stmt = stmt.where(Order.status == status)
@@ -141,6 +143,7 @@ async def get_order(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> OrderResponse:
+    """Return one of your orders."""
     return order_response(await load_order(db, order_id, user.id))
 
 
@@ -150,6 +153,7 @@ async def cancel_order(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> OrderResponse:
+    """Cancel an unpaid order."""
     order = await load_order(db, order_id, user.id)
     if order.status == OrderStatusEnum.PAID:
         raise HTTPException(
@@ -182,6 +186,7 @@ async def admin_list_orders(
     _: User = Depends(moderator),
     db: AsyncSession = Depends(get_db),
 ) -> list[OrderResponse]:
+    """List all orders with filters (moderator)."""
     stmt = select(Order)
     if user_id is not None:
         stmt = stmt.where(Order.user_id == user_id)
