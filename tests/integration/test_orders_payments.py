@@ -837,3 +837,86 @@ async def test_payment_history_status_filter_and_success_page(
         "/api/v1/payments/success", params={"session_id": "cs_x"}
     )
     assert success.status_code == 200
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_fulfill_checkout_uses_client_reference_id_and_sends_email(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    fake_stripe: FakeStripe,
+    sent_payment_emails: list[tuple[str, int, str]],
+) -> None:
+    movie_id = await create_movie(name="Ref Movie", price="12.50")
+    headers = _h(await make_user(email="ref_buyer@example.com"))
+    order = await _order(client, headers, [movie_id])
+    await _pay(client, headers, order["id"])
+
+    event = {
+        "id": "evt_client_ref",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": fake_stripe.sessions[-1]["id"],
+                "payment_status": "paid",
+                "payment_intent": "pi_client_ref_1",
+                "amount_total": 1250,
+                "client_reference_id": str(order["id"]),
+            }
+        },
+    }
+    resp = await _webhook(client, event)
+    assert resp.status_code == 200
+    assert (await client.get(f"{ORDERS}/{order['id']}", headers=headers)).json()["status"] == "PAID"
+    assert sent_payment_emails == [("ref_buyer@example.com", order["id"], "12.50")]
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_fulfill_canceled_order_triggers_refund(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    fake_stripe: FakeStripe,
+) -> None:
+    movie_id = await create_movie(name="Cancel Refund Movie", price="8.00")
+    headers = _h(await make_user())
+    order = await _order(client, headers, [movie_id])
+    await _pay(client, headers, order["id"])
+    session_id = fake_stripe.sessions[-1]["id"]
+    await client.post(f"{ORDERS}/{order['id']}/cancel", headers=headers)
+
+    resp = await _webhook(
+        client, _completed(order, session_id, cents=800, intent="pi_canceled_order")
+    )
+    assert resp.status_code == 200
+    assert fake_stripe.refunds == ["pi_canceled_order"]
+    assert (await client.get(f"{ORDERS}/{order['id']}", headers=headers)).json()["status"] == "CANCELED"
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_expired_active_session_marks_payment_canceled(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    fake_stripe: FakeStripe,
+) -> None:
+    movie_id = await create_movie(name="Expire Active Movie", price="6.00")
+    headers = _h(await make_user())
+    order = await _order(client, headers, [movie_id])
+    await _pay(client, headers, order["id"])
+
+    event = {
+        "type": "checkout.session.expired",
+        "data": {
+            "object": {
+                "id": fake_stripe.sessions[-1]["id"],
+                "metadata": {"order_id": str(order["id"])},
+            }
+        },
+    }
+    resp = await _webhook(client, event)
+    assert resp.status_code == 200
+    payments_list = (await client.get("/api/v1/payments", headers=headers)).json()
+    assert len(payments_list) == 1
+    assert payments_list[0]["status"] == "CANCELED"
+    assert (await client.get(f"{ORDERS}/{order['id']}", headers=headers)).json()["status"] == "PENDING"

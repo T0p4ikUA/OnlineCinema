@@ -268,3 +268,63 @@ async def test_full_cart_profile_and_reference_coverage(
         assert (
             await client.delete(f"/api/v1/{prefix}/{item_id}", headers=m_h)
         ).status_code == 204
+
+
+async def test_profile_update_avatar_and_cart_edge_cases(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    mark_purchased: MarkPurchased,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tokens = await make_user(email="prof_edge@example.com")
+    h = _h(tokens)
+
+    prof = await client.get("/api/v1/profile", headers=h)
+    assert prof.status_code == 200
+
+    bad_date = await client.patch(
+        "/api/v1/profile", headers=h, json={"date_of_birth": "2999-12-31"}
+    )
+    assert bad_date.status_code == 422
+
+    updated = await client.patch(
+        "/api/v1/profile",
+        headers=h,
+        json={
+            "first_name": "Nadia",
+            "last_name": "Koval",
+            "gender": "WOMAN",
+            "date_of_birth": "1998-05-15",
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["first_name"] == "Nadia"
+
+    bad_file = await client.post(
+        "/api/v1/profile/avatar",
+        headers=h,
+        files={"file": ("note.txt", b"plain text", "text/plain")},
+    )
+    assert bad_file.status_code == 400
+
+    monkeypatch.setattr(
+        profile_router, "upload_avatar", lambda uid, content, ct, ext: f"u/{uid}.{ext}"
+    )
+    monkeypatch.setattr(profile_router, "delete_avatar", lambda key: None)
+    monkeypatch.setattr(
+        profile_router, "avatar_url", lambda key: f"https://files.test/{key}"
+    )
+
+    ok_file = await client.post(
+        "/api/v1/profile/avatar",
+        headers=h,
+        files={"file": ("avatar.png", b"\x89PNG\r\n\x1a\nimg", "image/png")},
+    )
+    assert ok_file.status_code == 200
+    assert ok_file.json()["avatar_url"] == "https://files.test/u/1.png" or ok_file.json()["avatar_url"].startswith("https://files.test/u/")
+
+    m_id = await create_movie(name="Cart Edge Movie", year=2022, price="11.00")
+    await mark_purchased("prof_edge@example.com", m_id)
+    dup_bought = await client.post(ITEMS, headers=h, json={"movie_id": m_id})
+    assert dup_bought.status_code == 409

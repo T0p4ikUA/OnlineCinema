@@ -1,6 +1,8 @@
-from datetime import datetime, timedelta, timezone
-
 import pytest
+
+from datetime import datetime, timedelta, timezone
+from online_cinema.models import RefreshToken
+
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -299,3 +301,49 @@ async def test_full_accounts_auth_and_admin_flow(
     )
     assert manual_act.status_code == 200
     assert manual_act.json()["is_active"] is True
+
+
+async def test_auth_refresh_edge_cases_and_inactive_user(
+    client: AsyncClient,
+    make_user: MakeUser,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    tokens = await make_user(email="refresh_edge@example.com")
+    refresh_token = tokens["refresh_token"]
+
+    bad_jwt = await client.post(
+        f"{API}/refresh", json={"refresh_token": "not-a-valid-jwt"}
+    )
+    assert bad_jwt.status_code == 401
+
+    unknown_token = await client.post(
+        f"{API}/refresh", json={"refresh_token": tokens["access_token"]}
+    )
+    assert unknown_token.status_code == 401
+
+    async with session_factory() as s:
+        row = await s.scalar(
+            select(RefreshToken).where(RefreshToken.token == refresh_token)
+        )
+        assert row is not None
+        row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        await s.commit()
+
+    expired = await client.post(
+        f"{API}/refresh", json={"refresh_token": refresh_token}
+    )
+    assert expired.status_code == 401
+
+    fresh = await make_user(email="deact_refresh@example.com")
+    async with session_factory() as s:
+        user = await s.scalar(
+            select(User).where(User.email == "deact_refresh@example.com")
+        )
+        assert user is not None
+        user.is_active = False
+        await s.commit()
+
+    inactive_refresh = await client.post(
+        f"{API}/refresh", json={"refresh_token": fresh["refresh_token"]}
+    )
+    assert inactive_refresh.status_code == 401

@@ -352,3 +352,42 @@ async def test_full_catalog_social_comments_and_notifications_flow(
         f"/api/v1/movies/{extra_movie_id}", headers=mod_h, params={"force": "true"}
     )
     assert forced_del.status_code == 204
+
+
+async def test_reaction_and_rating_overwrite_and_delete(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+) -> None:
+    movie_id = await create_movie(name="Overwrite Movie", year=2022, price="11.00")
+    user = await make_user(email="overwrite_user@example.com")
+    h = _h(user)
+
+    r1 = await client.put(
+        f"/api/v1/movies/{movie_id}/reaction", headers=h, json={"reaction": "LIKE"}
+    )
+    assert r1.status_code == 200
+    r2 = await client.put(
+        f"/api/v1/movies/{movie_id}/reaction", headers=h, json={"reaction": "DISLIKE"}
+    )
+    assert r2.status_code == 200
+    stats_after_flip = await _stats(client, movie_id)
+    assert (stats_after_flip["likes"], stats_after_flip["dislikes"]) == (0, 1)
+
+    del_r = await client.delete(f"/api/v1/movies/{movie_id}/reaction", headers=h)
+    assert del_r.status_code == 204
+
+    rate1 = await client.put(
+        f"/api/v1/movies/{movie_id}/rating", headers=h, json={"score": 5}
+    )
+    assert rate1.status_code == 200
+    rate2 = await client.put(
+        f"/api/v1/movies/{movie_id}/rating", headers=h, json={"score": 9}
+    )
+    assert rate2.status_code == 200
+    stats_after_rate = await _stats(client, movie_id)
+    assert stats_after_rate["average_rating"] == 9.0
+    assert stats_after_rate["ratings_count"] == 1
+
+    del_rate = await client.delete(f"/api/v1/movies/{movie_id}/rating", headers=h)
+    assert del_rate.status_code == 204

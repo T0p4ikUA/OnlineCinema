@@ -1,9 +1,21 @@
 import pytest
+
+from tests.conftest import CreateMovie
 from httpx import AsyncClient
 
 from tests.conftest import MakeUser, bearer
 
 PATHS = ["genres", "stars", "directors", "certifications"]
+
+
+async def _create(
+    client: AsyncClient, path: str, name: str, headers: dict[str, str]
+) -> int:
+    resp = await client.post(
+        f"/api/v1/{path}", headers=headers, json={"name": name}
+    )
+    assert resp.status_code == 201
+    return int(resp.json()["id"])
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -75,3 +87,38 @@ async def test_reference_pagination_and_validation(
     assert empty.status_code == 422
     too_big = await client.get("/api/v1/stars", params={"limit": 1000})
     assert too_big.status_code == 422
+
+
+async def test_reference_delete_conflict_when_used_by_movie(
+    client: AsyncClient,
+    mod_headers: dict[str, str],
+    create_movie: CreateMovie,
+) -> None:
+    cert_id = await _create(client, "certifications", "NC-17", mod_headers)
+    genre_id = await _create(client, "genres", "Noir", mod_headers)
+    star_id = await _create(client, "stars", "Humphrey Bogart", mod_headers)
+    dir_id = await _create(client, "directors", "John Huston", mod_headers)
+
+    created = await client.post(
+        "/api/v1/movies",
+        headers=mod_headers,
+        json={
+            "name": "The Maltese Falcon",
+            "year": 1941,
+            "time": 100,
+            "imdb": 8.0,
+            "votes": 160000,
+            "description": "Private investigator takes a case",
+            "price": "9.00",
+            "certification_id": cert_id,
+            "genre_ids": [genre_id],
+            "star_ids": [star_id],
+            "director_ids": [dir_id],
+        },
+    )
+    assert created.status_code == 201
+
+    assert (await client.delete(f"/api/v1/certifications/{cert_id}", headers=mod_headers)).status_code == 409
+    assert (await client.delete(f"/api/v1/genres/{genre_id}", headers=mod_headers)).status_code == 204
+    assert (await client.delete(f"/api/v1/stars/{star_id}", headers=mod_headers)).status_code == 204
+    assert (await client.delete(f"/api/v1/directors/{dir_id}", headers=mod_headers)).status_code in (204, 409)

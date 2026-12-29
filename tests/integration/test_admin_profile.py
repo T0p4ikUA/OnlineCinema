@@ -1,6 +1,9 @@
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from online_cinema.models import User
 from online_cinema.models import UserGroupEnum
 from online_cinema.routers import profile
 from tests.conftest import MakeUser
@@ -119,3 +122,54 @@ async def test_avatar_wrong_type(client: AsyncClient, make_user: MakeUser) -> No
         files={"file": ("a.txt", b"hello", "text/plain")},
     )
     assert resp.status_code == 400
+
+
+async def test_admin_user_management_and_self_demotion_guard(
+    client: AsyncClient,
+    make_user: MakeUser,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    admin_tokens = await make_user(
+        email="admin_guard@example.com", group=UserGroupEnum.ADMIN
+    )
+    admin_h = {"Authorization": f"Bearer {admin_tokens['access_token']}"}
+
+    await client.post(
+        "/api/v1/accounts/register",
+        json={"email": "pending_member@example.com", "password": "Str0ng!Pass"},
+    )
+
+    users_resp = await client.get("/api/v1/admin/users", headers=admin_h)
+    assert users_resp.status_code == 200
+    users = users_resp.json()
+
+    member = next(u for u in users if u["email"] == "pending_member@example.com")
+    assert member["is_active"] is False
+
+    act_resp = await client.post(
+        f"/api/v1/admin/users/{member['id']}/activate", headers=admin_h
+    )
+    assert act_resp.status_code == 200
+    assert act_resp.json()["is_active"] is True
+
+    role_resp = await client.patch(
+        f"/api/v1/admin/users/{member['id']}/group",
+        headers=admin_h,
+        json={"group": "MODERATOR"},
+    )
+    assert role_resp.status_code == 200
+    assert role_resp.json()["group"] == "MODERATOR"
+
+    async with session_factory() as s:
+        admin_user = await s.scalar(
+            select(User).where(User.email == "admin_guard@example.com")
+        )
+        assert admin_user is not None
+        admin_id = admin_user.id
+
+    self_patch = await client.patch(
+        f"/api/v1/admin/users/{admin_id}/group",
+        headers=admin_h,
+        json={"group": "USER"},
+    )
+    assert self_patch.status_code == 400
