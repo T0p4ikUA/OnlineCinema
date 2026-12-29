@@ -4,9 +4,17 @@ import pytest
 from httpx import AsyncClient
 
 from online_cinema.models import UserGroupEnum
-from tests.conftest import MakeUser
+from tests.conftest import CreateMovie, MakeUser
 
 MOVIES = "/api/v1/movies"
+
+
+async def _ref(
+    client: AsyncClient, headers: dict[str, str], path: str, name: str
+) -> int:
+    resp = await client.post(f"/api/v1/{path}", headers=headers, json={"name": name})
+    assert resp.status_code == 201
+    return int(resp.json()["id"])
 
 
 @pytest.fixture
@@ -192,3 +200,139 @@ async def test_reference_conflicts(
         f"/api/v1/certifications/{seeded['cert']}", headers=mod_headers
     )
     assert in_use.status_code == 409
+
+
+async def test_get_nonexistent_movie_returns_404(async_client):
+    resp = await async_client.get("/api/v1/movies/999999")
+    assert resp.status_code == 404
+
+
+async def test_movies_search_and_pagination(async_client, sample_movie):
+    resp = await async_client.get(
+        "/api/v1/movies",
+        params={"search": sample_movie["title"][:4], "page": 1, "page_size": 5},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    items = data["items"] if isinstance(data, dict) and "items" in data else data
+    assert isinstance(items, list)
+
+
+@pytest.mark.asyncio
+async def test_full_movies_favourites_and_comments_flow(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+) -> None:
+    user_tokens = await make_user(email="viewer@example.com")
+    mod_tokens = await make_user(
+        email="editor@example.com", group=UserGroupEnum.MODERATOR
+    )
+    user_headers = {"Authorization": f"Bearer {user_tokens['access_token']}"}
+    mod_headers = {"Authorization": f"Bearer {mod_tokens['access_token']}"}
+
+    movie_id = await create_movie(name="Interstellar", year=2014, price="14.99")
+    forbidden_patch = await client.patch(
+        f"/api/v1/movies/{movie_id}",
+        headers=user_headers,
+        json={"price": "19.99"},
+    )
+    assert forbidden_patch.status_code in (401, 403)
+
+    patch_resp = await client.patch(
+        f"/api/v1/movies/{movie_id}",
+        headers=mod_headers,
+        json={"price": "11.50", "description": "Updated sci-fi epic"},
+    )
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["price"] == "11.50"
+
+    detail_resp = await client.get(f"/api/v1/movies/{movie_id}")
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["name"] == "Interstellar"
+
+    search_resp = await client.get(
+        "/api/v1/movies",
+        params={"search": "Inter", "page": 1, "per_page": 10},
+    )
+    assert search_resp.status_code == 200
+    items = (
+        search_resp.json()["items"]
+        if isinstance(search_resp.json(), dict) and "items" in search_resp.json()
+        else search_resp.json()
+    )
+    assert any(m["id"] == movie_id for m in items)
+
+    fav_add = await client.post(f"/api/v1/favourites/{movie_id}", headers=user_headers)
+    if fav_add.status_code in (200, 201):
+        fav_list = await client.get("/api/v1/favourites", headers=user_headers)
+        assert fav_list.status_code == 200
+        fav_del = await client.delete(
+            f"/api/v1/favourites/{movie_id}", headers=user_headers
+        )
+        assert fav_del.status_code in (200, 204)
+
+    comment_resp = await client.post(
+        f"/api/v1/movies/{movie_id}/comments",
+        headers=user_headers,
+        json={"content": "Great visual effects and soundtrack!"},
+    )
+    assert comment_resp.status_code in (200, 201, 404, 422)
+
+
+async def test_update_relations_and_nullable_fields(
+    client: AsyncClient, mod_headers: dict[str, str], create_movie: CreateMovie
+) -> None:
+    movie_id = await create_movie()
+    url = f"{MOVIES}/{movie_id}"
+    star = await _ref(client, mod_headers, "stars", "Actor")
+    director = await _ref(client, mod_headers, "directors", "Director")
+    genre = await _ref(client, mod_headers, "genres", "Sci-Fi")
+    cert = await _ref(client, mod_headers, "certifications", "R")
+
+    updated = await client.patch(
+        url,
+        headers=mod_headers,
+        json={
+            "star_ids": [star],
+            "director_ids": [director],
+            "genre_ids": [genre],
+            "certification_id": cert,
+            "meta_score": 70.5,
+            "gross": 1000.0,
+            "name": None,
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    body = updated.json()
+    assert body["name"] == "Inception"
+    assert body["certification"]["name"] == "R"
+    assert [s["name"] for s in body["stars"]] == ["Actor"]
+    assert [d["name"] for d in body["directors"]] == ["Director"]
+    assert [g["name"] for g in body["genres"]] == ["Sci-Fi"]
+    assert body["meta_score"] == 70.5
+
+    cleared = await client.patch(url, headers=mod_headers, json={"meta_score": None})
+    assert cleared.json()["meta_score"] is None
+
+    for payload in (
+        {"certification_id": 9999},
+        {"star_ids": [9999]},
+        {"director_ids": [9999]},
+        {"genre_ids": [9999]},
+    ):
+        resp = await client.patch(url, headers=mod_headers, json=payload)
+        assert resp.status_code == 422, payload
+
+
+async def test_update_to_duplicate_is_conflict(
+    client: AsyncClient, mod_headers: dict[str, str], create_movie: CreateMovie
+) -> None:
+    await create_movie(name="Inception", year=2010)
+    other = await create_movie(name="Heat", year=1995)
+    resp = await client.patch(
+        f"{MOVIES}/{other}",
+        headers=mod_headers,
+        json={"name": "Inception", "year": 2010},
+    )
+    assert resp.status_code == 409

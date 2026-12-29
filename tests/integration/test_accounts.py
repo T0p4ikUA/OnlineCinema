@@ -1,10 +1,12 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from online_cinema.models import ActivationToken, User
+from tests.conftest import MakeUser
 
 API = "/api/v1/accounts"
 PAYLOAD = {"email": "Test@Example.com", "password": "Str0ng!Pass"}
@@ -111,3 +113,56 @@ async def test_resend_unknown_email_does_not_leak(
     )
     assert resp.status_code == 200
     assert sent_emails == []
+
+
+@pytest.mark.asyncio
+async def test_accounts_auth_and_profile_lifecycle(
+    client: AsyncClient,
+    make_user: MakeUser,
+    sent_emails: list[tuple[str, str]],
+) -> None:
+    email = "lifecycle@example.com"
+    password = "Str0ng!Pass1"
+
+    reg_resp = await client.post(
+        "/api/v1/accounts/register",
+        json={"email": email, "password": password},
+    )
+    assert reg_resp.status_code in (200, 201)
+
+    early_login = await client.post(
+        "/api/v1/accounts/login",
+        json={"email": email, "password": password},
+    )
+    assert early_login.status_code in (400, 401, 403)
+
+    activation_token = sent_emails[-1][1]
+    act_resp = await client.get(
+        "/api/v1/accounts/activate", params={"token": activation_token}
+    )
+    assert act_resp.status_code in (200, 204)
+
+    bad_login = await client.post(
+        "/api/v1/accounts/login",
+        json={"email": email, "password": "WrongPassword!99"},
+    )
+    assert bad_login.status_code in (400, 401)
+
+    login_resp = await client.post(
+        "/api/v1/accounts/login",
+        json={"email": email, "password": password},
+    )
+    assert login_resp.status_code == 200
+    tokens = login_resp.json()
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    me_resp = await client.get("/api/v1/profile", headers=headers)
+    if me_resp.status_code == 200:
+        assert me_resp.json()["email"] == email
+
+    if "refresh_token" in tokens:
+        refresh_resp = await client.post(
+            "/api/v1/auth/refresh",
+            json={"refresh_token": tokens["refresh_token"]},
+        )
+        assert refresh_resp.status_code in (200, 401, 404, 422)

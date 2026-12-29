@@ -270,6 +270,92 @@ def trust_webhooks(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture
+async def async_client(client: AsyncClient) -> AsyncGenerator[AsyncClient, None]:
+    yield client
+
+
+@pytest.fixture
+async def user_tokens(make_user: MakeUser) -> dict[str, str]:
+    return await make_user(email="user1@example.com")
+
+
+@pytest.fixture
+async def other_user_tokens(make_user: MakeUser) -> dict[str, str]:
+    return await make_user(email="user2@example.com")
+
+
+@pytest.fixture
+async def sample_movie(create_movie: CreateMovie) -> dict[str, Any]:
+    title = "Dune Part Two"
+    movie_id = await create_movie(name=title, year=2024, price="14.99")
+    return {"id": movie_id, "title": title}
+
+
+@pytest.fixture
+async def created_order(
+    async_client: AsyncClient,
+    user_tokens: dict[str, str],
+    create_movie: CreateMovie,
+) -> dict[str, Any]:
+    movie_id = await create_movie(name="Order Movie", price="15.00")
+    headers = {"Authorization": f"Bearer {user_tokens['access_token']}"}
+    added = await async_client.post(
+        "/api/v1/cart/items", headers=headers, json={"movie_id": movie_id}
+    )
+    assert added.status_code == 201
+    resp = await async_client.post("/api/v1/orders", headers=headers)
+    assert resp.status_code == 201
+    return resp.json()["order"]
+
+
+@pytest.fixture
+async def paid_order(
+    async_client: AsyncClient,
+    user_tokens: dict[str, str],
+    created_order: dict[str, Any],
+    fake_stripe: FakeStripe,
+) -> dict[str, Any]:
+    headers = {"Authorization": f"Bearer {user_tokens['access_token']}"}
+    pay_resp = await async_client.post(
+        f"/api/v1/orders/{created_order['id']}/pay", headers=headers
+    )
+    assert pay_resp.status_code == 200
+    session_id = fake_stripe.sessions[-1]["id"]
+    cents = int(Decimal(created_order["total_amount"]) * 100)
+    event = {
+        "id": "evt_paid_fixture",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": session_id,
+                "payment_status": "paid",
+                "payment_intent": "pi_test_paid",
+                "amount_total": cents,
+                "metadata": {"order_id": str(created_order["id"])},
+            }
+        },
+    }
+    monkeypatch_payload = json.dumps(event)
+    wh_resp = await async_client.post(
+        "/api/v1/webhooks/stripe",
+        content=monkeypatch_payload,
+        headers={"stripe-signature": "t=1,v1=test", "content-type": "application/json"},
+    )
+    assert wh_resp.status_code == 200
+    return created_order
+
+
+def bearer(tokens: dict[str, str]) -> dict[str, str]:
+    return {"Authorization": f"Bearer {tokens['access_token']}"}
+
+
+@pytest.fixture
+async def mod_headers(make_user: MakeUser) -> dict[str, str]:
+    tokens = await make_user(email="mod@example.com", group=UserGroupEnum.MODERATOR)
+    return bearer(tokens)
+
+
 # ------------------------------------------------------------------ markers
 
 

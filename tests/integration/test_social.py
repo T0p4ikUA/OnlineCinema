@@ -1,5 +1,6 @@
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 
 from online_cinema.models import UserGroupEnum
@@ -101,10 +102,8 @@ async def test_comments_replies_and_notifications(
 
     like_url = f"/api/v1/comments/{comment_id}/like"
     assert (await client.post(like_url, headers=_h(bob))).status_code == 200
-    # повторний лайк не створює нового сповіщення
     assert (await client.post(like_url, headers=_h(bob))).status_code == 200
 
-    # відповідь самому собі не створює сповіщення
     own = await client.post(
         url, headers=_h(alice), json={"text": "Thanks", "parent_id": comment_id}
     )
@@ -173,3 +172,183 @@ async def test_comment_validation(
         json={"text": "B", "parent_id": parent["id"]},
     )
     assert wrong_movie.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_full_catalog_social_comments_and_notifications_flow(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+) -> None:
+    mod_tokens = await make_user(
+        email="moderator@example.com", group=UserGroupEnum.MODERATOR
+    )
+    user1_tokens = await make_user(email="alice_social@example.com")
+    user2_tokens = await make_user(email="bob_social@example.com")
+
+    mod_h = {"Authorization": f"Bearer {mod_tokens['access_token']}"}
+    u1_h = {"Authorization": f"Bearer {user1_tokens['access_token']}"}
+    u2_h = {"Authorization": f"Bearer {user2_tokens['access_token']}"}
+
+    cert_resp = await client.post(
+        "/api/v1/certifications", headers=mod_h, json={"name": "R"}
+    )
+    assert cert_resp.status_code == 201
+    cert_id = cert_resp.json()["id"]
+
+    genre_resp = await client.post(
+        "/api/v1/genres", headers=mod_h, json={"name": "Sci-Fi"}
+    )
+    assert genre_resp.status_code == 201
+    genre_id = genre_resp.json()["id"]
+
+    create_resp = await client.post(
+        "/api/v1/movies",
+        headers=mod_h,
+        json={
+            "name": "Arrival",
+            "year": 2016,
+            "time": 116,
+            "imdb": 7.9,
+            "votes": 750000,
+            "description": "Linguist communicates with aliens",
+            "price": "11.00",
+            "certification_id": cert_id,
+            "genre_ids": [genre_id],
+            "star_ids": [],
+            "director_ids": [],
+        },
+    )
+    assert create_resp.status_code == 201
+    movie_id = create_resp.json()["id"]
+
+    patch_resp = await client.patch(
+        f"/api/v1/movies/{movie_id}",
+        headers=mod_h,
+        json={"price": "8.99", "imdb": 8.0},
+    )
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["price"] == "8.99"
+
+    search_resp = await client.get(
+        "/api/v1/movies", params={"search": "Arrival", "genre_id": genre_id}
+    )
+    assert search_resp.status_code == 200
+    assert any(item["id"] == movie_id for item in search_resp.json()["items"])
+
+    fav_add = await client.post(f"/api/v1/favorites/{movie_id}", headers=u1_h)
+    assert fav_add.status_code == 201
+
+    fav_dup = await client.post(f"/api/v1/favorites/{movie_id}", headers=u1_h)
+    assert fav_dup.status_code == 409
+
+    fav_list = await client.get("/api/v1/favorites", headers=u1_h)
+    assert fav_list.status_code == 200
+    assert any(m["id"] == movie_id for m in fav_list.json()["items"])
+
+    fav_del = await client.delete(f"/api/v1/favorites/{movie_id}", headers=u1_h)
+    assert fav_del.status_code == 204
+
+    react1 = await client.put(
+        f"/api/v1/movies/{movie_id}/reaction",
+        headers=u1_h,
+        json={"reaction": "LIKE"},
+    )
+    assert react1.status_code == 200
+
+    react2 = await client.put(
+        f"/api/v1/movies/{movie_id}/reaction",
+        headers=u2_h,
+        json={"reaction": "DISLIKE"},
+    )
+    assert react2.status_code == 200
+
+    rate1 = await client.put(
+        f"/api/v1/movies/{movie_id}/rating",
+        headers=u1_h,
+        json={"score": 9},
+    )
+    assert rate1.status_code == 200
+
+    rate2 = await client.put(
+        f"/api/v1/movies/{movie_id}/rating",
+        headers=u2_h,
+        json={"score": 7},
+    )
+    assert rate2.status_code == 200
+
+    stats = await client.get(f"/api/v1/movies/{movie_id}/stats")
+    assert stats.status_code == 200
+    assert stats.json()["likes"] == 1
+    assert stats.json()["dislikes"] == 1
+    assert stats.json()["ratings_count"] == 2
+    assert stats.json()["average_rating"] == 8.0
+
+    await client.delete(f"/api/v1/movies/{movie_id}/reaction", headers=u2_h)
+    await client.delete(f"/api/v1/movies/{movie_id}/rating", headers=u2_h)
+
+    c1 = await client.post(
+        f"/api/v1/movies/{movie_id}/comments",
+        headers=u1_h,
+        json={"text": "Amazing sci-fi story"},
+    )
+    assert c1.status_code == 201
+    comment_id = c1.json()["id"]
+
+    reply = await client.post(
+        f"/api/v1/movies/{movie_id}/comments",
+        headers=u2_h,
+        json={"text": "Totally agree!", "parent_id": comment_id},
+    )
+    assert reply.status_code == 201
+    reply_id = reply.json()["id"]
+
+    like = await client.post(f"/api/v1/comments/{comment_id}/like", headers=u2_h)
+    assert like.status_code == 200
+
+    like_again = await client.post(f"/api/v1/comments/{comment_id}/like", headers=u2_h)
+    assert like_again.status_code == 200
+    assert like_again.json()["message"] == "Already liked"
+
+    comments_list = await client.get(f"/api/v1/movies/{movie_id}/comments")
+    assert comments_list.status_code == 200
+    assert len(comments_list.json()) == 2
+
+    notes = await client.get(
+        "/api/v1/notifications", headers=u1_h, params={"unread_only": True}
+    )
+    assert notes.status_code == 200
+    assert len(notes.json()) >= 2
+    first_note_id = notes.json()[0]["id"]
+
+    mark_one = await client.post(
+        f"/api/v1/notifications/{first_note_id}/read", headers=u1_h
+    )
+    assert mark_one.status_code == 200
+
+    mark_all = await client.post("/api/v1/notifications/read-all", headers=u1_h)
+    assert mark_all.status_code == 200
+
+    forbidden_del = await client.delete(f"/api/v1/comments/{comment_id}", headers=u2_h)
+    assert forbidden_del.status_code == 403
+
+    assert (
+        await client.delete(f"/api/v1/comments/{reply_id}", headers=u2_h)
+    ).status_code == 204
+    assert (
+        await client.delete(f"/api/v1/comments/{comment_id}", headers=u1_h)
+    ).status_code == 204
+
+    extra_movie_id = await create_movie(name="Temp Movie", price="5.00")
+    add_cart = await client.post(
+        "/api/v1/cart/items", headers=u1_h, json={"movie_id": extra_movie_id}
+    )
+    assert add_cart.status_code == 201
+
+    blocked_del = await client.delete(f"/api/v1/movies/{extra_movie_id}", headers=mod_h)
+    assert blocked_del.status_code == 409
+
+    forced_del = await client.delete(
+        f"/api/v1/movies/{extra_movie_id}", headers=mod_h, params={"force": "true"}
+    )
+    assert forced_del.status_code == 204

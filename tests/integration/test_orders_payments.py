@@ -7,6 +7,10 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from online_cinema.models import Movie, UserGroupEnum
+from online_cinema.routers import orders as orders_router
+from online_cinema.routers import payments
+from online_cinema.routers import payments as payments_router
+from online_cinema.services.stripe_service import PaymentProviderError
 from tests.conftest import CreateMovie, FakeStripe, MakeUser, MarkPurchased
 
 ORDERS = "/api/v1/orders"
@@ -456,3 +460,380 @@ async def test_admin_filters(
         admin_payments, headers=mod, params={"status": "REFUNDED"}
     )
     assert refunded.json() == []
+
+
+@pytest.mark.asyncio
+async def test_user_cannot_view_or_cancel_another_users_order(
+    async_client, user_tokens, other_user_tokens, created_order
+):
+    resp = await async_client.get(
+        f"/api/v1/orders/{created_order['id']}",
+        headers={"Authorization": f"Bearer {other_user_tokens['access_token']}"},
+    )
+    assert resp.status_code in (403, 404)
+
+    cancel_resp = await async_client.post(
+        f"/api/v1/orders/{created_order['id']}/cancel",
+        headers={"Authorization": f"Bearer {other_user_tokens['access_token']}"},
+    )
+    assert cancel_resp.status_code in (403, 404)
+
+    owner_cancel = await async_client.post(
+        f"/api/v1/orders/{created_order['id']}/cancel",
+        headers={"Authorization": f"Bearer {user_tokens['access_token']}"},
+    )
+    assert owner_cancel.status_code == 200
+    assert owner_cancel.json()["status"] == "CANCELED"
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_pay_paid_order_is_rejected(async_client, user_tokens, paid_order):
+    resp = await async_client.post(
+        f"/api/v1/orders/{paid_order['id']}/pay",
+        headers={"Authorization": f"Bearer {user_tokens['access_token']}"},
+    )
+    assert resp.status_code in (400, 409, 422)
+
+
+async def test_webhook_ignores_or_handles_unknown_event_type(async_client, monkeypatch):
+    monkeypatch.setattr(
+        payments,
+        "parse_webhook",
+        lambda payload, sig: {"type": "customer.created", "data": {"object": {}}},
+    )
+
+    resp = await async_client.post(
+        "/api/v1/webhooks/stripe",
+        content=b"{}",
+        headers={
+            "stripe-signature": "t=1,v1=test_sig",
+            "content-type": "application/json",
+        },
+    )
+    assert resp.status_code in (200, 202, 400)
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_orders_and_payments_edge_cases(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    mark_purchased: MarkPurchased,
+    fake_stripe: FakeStripe,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from online_cinema.routers import payments as payments_router
+    from online_cinema.services.stripe_service import PaymentProviderError
+
+    user_tokens = await make_user(email="edge_buyer@example.com")
+    headers = _h(user_tokens)
+
+    success_page = await client.get("/api/v1/payments/success")
+    assert success_page.status_code == 200
+
+    m1 = await create_movie(name="Edge Movie 1", year=2022, price="10.00")
+    order = await _order(client, headers, [m1])
+
+    orders_pending = await client.get(
+        ORDERS, headers=headers, params={"status": "PENDING"}
+    )
+    assert orders_pending.status_code == 200
+    assert len(orders_pending.json()) == 1
+
+    async def fail_session(**kwargs: Any) -> tuple[str, str]:
+        raise PaymentProviderError("Stripe down")
+
+    monkeypatch.setattr(payments_router, "create_checkout_session", fail_session)
+    pay_502 = await client.post(f"{ORDERS}/{order['id']}/pay", headers=headers)
+    assert pay_502.status_code == 502
+
+    await mark_purchased("edge_buyer@example.com", m1)
+    pay_bought = await client.post(f"{ORDERS}/{order['id']}/pay", headers=headers)
+    assert pay_bought.status_code == 409
+
+    async def ok_session(
+        *, order_id: int, email: str, items: list[tuple[str, Any]]
+    ) -> tuple[str, str]:
+        sid = f"cs_edge_{order_id}"
+        fake_stripe.sessions.append({"id": sid, "order_id": order_id, "items": items})
+        return sid, f"https://checkout.stripe.test/{sid}"
+
+    monkeypatch.setattr(payments_router, "create_checkout_session", ok_session)
+    m2 = await create_movie(name="Edge Movie 2", year=2023, price="12.00")
+    paid_ord = await _paid_order(client, headers, fake_stripe, [m2])
+
+    cancel_paid = await client.post(
+        f"{ORDERS}/{paid_ord['id']}/cancel", headers=headers
+    )
+    assert cancel_paid.status_code == 409
+
+    hist = await client.get(
+        "/api/v1/payments", headers=headers, params={"status": "SUCCESSFUL"}
+    )
+    assert hist.status_code == 200
+    assert len(hist.json()) == 1
+
+    async def fail_refund(payment_intent_id: str) -> None:
+        raise PaymentProviderError("Refund failed")
+
+    monkeypatch.setattr(payments_router, "refund_payment_intent", fail_refund)
+    refund_502 = await client.post(f"{ORDERS}/{paid_ord['id']}/refund", headers=headers)
+    assert refund_502.status_code == 502
+
+
+async def test_new_order_skips_movies_from_other_pending_order(
+    client: AsyncClient, make_user: MakeUser, create_movie: CreateMovie
+) -> None:
+    a = await create_movie(name="A")
+    b = await create_movie(name="B", year=2001)
+    headers = _h(await make_user())
+    await _order(client, headers, [a])
+    await client.post("/api/v1/cart/items", headers=headers, json={"movie_id": b})
+
+    resp = await client.post(ORDERS, headers=headers)
+    assert resp.status_code == 201
+    body = resp.json()
+    assert [i["name"] for i in body["order"]["items"]] == ["B"]
+    assert body["skipped"][0]["reason"] == "Already in another pending order"
+
+
+async def test_order_list_filters_and_pagination(
+    client: AsyncClient, make_user: MakeUser, create_movie: CreateMovie
+) -> None:
+    a = await create_movie(name="A")
+    b = await create_movie(name="B", year=2001)
+    headers = _h(await make_user())
+    first = await _order(client, headers, [a])
+    await client.post(f"{ORDERS}/{first['id']}/cancel", headers=headers)
+    await _order(client, headers, [b])
+
+    canceled = await client.get(ORDERS, headers=headers, params={"status": "CANCELED"})
+    assert len(canceled.json()) == 1
+    pending = await client.get(ORDERS, headers=headers, params={"status": "PENDING"})
+    assert len(pending.json()) == 1
+    page = await client.get(ORDERS, headers=headers, params={"limit": 1})
+    assert len(page.json()) == 1
+    bad = await client.get(ORDERS, headers=headers, params={"status": "UNKNOWN"})
+    assert bad.status_code == 422
+
+
+async def test_pay_reports_provider_failure(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a = await create_movie()
+    headers = _h(await make_user())
+    order = await _order(client, headers, [a])
+
+    async def broken(**kwargs: Any) -> tuple[str, str]:
+        raise PaymentProviderError("stripe is down")
+
+    monkeypatch.setattr(payments_router, "create_checkout_session", broken)
+    resp = await client.post(f"{ORDERS}/{order['id']}/pay", headers=headers)
+    assert resp.status_code == 502
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_refund_reports_provider_failure(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    fake_stripe: FakeStripe,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a = await create_movie()
+    headers = _h(await make_user())
+    order = await _paid_order(client, headers, fake_stripe, [a])
+
+    async def broken(payment_intent_id: str) -> None:
+        raise PaymentProviderError("stripe is down")
+
+    monkeypatch.setattr(payments_router, "refund_payment_intent", broken)
+    resp = await client.post(f"{ORDERS}/{order['id']}/refund", headers=headers)
+    assert resp.status_code == 502
+    got = await client.get(f"{ORDERS}/{order['id']}", headers=headers)
+    assert got.json()["status"] == "PAID"
+
+
+async def test_refund_without_payment_record(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    mark_purchased: MarkPurchased,
+) -> None:
+    a = await create_movie()
+    headers = _h(await make_user())
+    await mark_purchased("user@example.com", a)
+    order_id = (await client.get(ORDERS, headers=headers)).json()[0]["id"]
+    resp = await client.post(f"{ORDERS}/{order_id}/refund", headers=headers)
+    assert resp.status_code == 409
+
+
+async def test_pay_rejects_order_with_purchased_movie(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    mark_purchased: MarkPurchased,
+) -> None:
+    a = await create_movie()
+    headers = _h(await make_user())
+    order = await _order(client, headers, [a])
+    await mark_purchased("user@example.com", a)
+    resp = await client.post(f"{ORDERS}/{order['id']}/pay", headers=headers)
+    assert resp.status_code == 409
+
+
+async def test_cancel_survives_provider_failure(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a = await create_movie()
+    headers = _h(await make_user())
+    order = await _order(client, headers, [a])
+    await _pay(client, headers, order["id"])
+
+    async def broken(session_id: str) -> None:
+        raise PaymentProviderError("stripe is down")
+
+    monkeypatch.setattr(orders_router, "expire_checkout_session", broken)
+    resp = await client.post(f"{ORDERS}/{order['id']}/cancel", headers=headers)
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "CANCELED"
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_webhook_ignores_unpaid_unknown_and_malformed_events(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    fake_stripe: FakeStripe,
+) -> None:
+    a = await create_movie()
+    headers = _h(await make_user())
+    order = await _order(client, headers, [a])
+    await _pay(client, headers, order["id"])
+    session_id = fake_stripe.sessions[-1]["id"]
+
+    unpaid = _completed(order, session_id)
+    unpaid["data"]["object"]["payment_status"] = "unpaid"
+    unknown_order = _completed({"id": 9999, "total_amount": "1.00"}, "cs_x")
+    no_metadata = {
+        "type": "checkout.session.completed",
+        "data": {"object": {"payment_status": "paid"}},
+    }
+    other_type = {"type": "customer.created", "data": {"object": {}}}
+    no_data = {"type": "charge.refunded"}
+    for event in (unpaid, unknown_order, no_metadata, other_type, no_data):
+        assert (await _webhook(client, event)).status_code == 200
+
+    got = await client.get(f"{ORDERS}/{order['id']}", headers=headers)
+    assert got.json()["status"] == "PENDING"
+    assert fake_stripe.refunds == []
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_async_payment_succeeded_event_fulfills_order(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    fake_stripe: FakeStripe,
+) -> None:
+    a = await create_movie()
+    headers = _h(await make_user())
+    order = await _order(client, headers, [a])
+    await _pay(client, headers, order["id"])
+
+    event = _completed(order, fake_stripe.sessions[-1]["id"])
+    event["type"] = "checkout.session.async_payment_succeeded"
+    assert (await _webhook(client, event)).status_code == 200
+    got = await client.get(f"{ORDERS}/{order['id']}", headers=headers)
+    assert got.json()["status"] == "PAID"
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_charge_refunded_edge_cases(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    fake_stripe: FakeStripe,
+) -> None:
+    a = await create_movie()
+    headers = _h(await make_user())
+    await _paid_order(client, headers, fake_stripe, [a])
+
+    def refunded(intent: str | None, full: bool) -> dict[str, Any]:
+        charge: dict[str, Any] = {"refunded": full}
+        if intent:
+            charge["payment_intent"] = intent
+        return {"type": "charge.refunded", "data": {"object": charge}}
+
+    for event in (
+        refunded("pi_test_1", False),
+        refunded("pi_other", True),
+        refunded(None, True),
+    ):
+        assert (await _webhook(client, event)).status_code == 200
+    history = (await client.get("/api/v1/payments", headers=headers)).json()
+    assert history[0]["status"] == "SUCCESSFUL"
+
+    full_refund = refunded("pi_test_1", True)
+    await _webhook(client, full_refund)
+    await _webhook(client, full_refund)
+    history = (await client.get("/api/v1/payments", headers=headers)).json()
+    assert [p["status"] for p in history] == ["REFUNDED"]
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_expired_event_for_replaced_session_is_ignored(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    fake_stripe: FakeStripe,
+) -> None:
+    a = await create_movie()
+    headers = _h(await make_user())
+    order = await _order(client, headers, [a])
+    await _pay(client, headers, order["id"])
+    first_session = fake_stripe.sessions[0]["id"]
+    await _pay(client, headers, order["id"])
+
+    event = {
+        "type": "checkout.session.expired",
+        "data": {
+            "object": {
+                "id": first_session,
+                "metadata": {"order_id": str(order["id"])},
+            }
+        },
+    }
+    assert (await _webhook(client, event)).status_code == 200
+    assert (await client.get("/api/v1/payments", headers=headers)).json() == []
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_payment_history_status_filter_and_success_page(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    fake_stripe: FakeStripe,
+) -> None:
+    a = await create_movie()
+    headers = _h(await make_user())
+    await _paid_order(client, headers, fake_stripe, [a])
+
+    ok = await client.get(
+        "/api/v1/payments", headers=headers, params={"status": "SUCCESSFUL"}
+    )
+    assert len(ok.json()) == 1
+    none = await client.get(
+        "/api/v1/payments", headers=headers, params={"status": "REFUNDED"}
+    )
+    assert none.json() == []
+    success = await client.get(
+        "/api/v1/payments/success", params={"session_id": "cs_x"}
+    )
+    assert success.status_code == 200

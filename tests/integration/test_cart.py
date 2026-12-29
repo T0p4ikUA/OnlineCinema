@@ -1,8 +1,12 @@
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from online_cinema.models import UserGroupEnum
+from online_cinema.models import User, UserGroupEnum
+from online_cinema.routers import profile as profile_router
 from tests.conftest import CreateMovie, MakeUser, MarkPurchased
 
 CART = "/api/v1/cart"
@@ -129,3 +133,138 @@ async def test_delete_movie_rules(
 
     freed = await client.delete(f"/api/v1/movies/{free}", headers=mod)
     assert freed.status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_full_cart_profile_and_reference_coverage(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    mark_purchased: MarkPurchased,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user_tokens = await make_user(email="cart_user@example.com")
+    mod_tokens = await make_user(
+        email="ref_mod@example.com", group=UserGroupEnum.MODERATOR
+    )
+    u_h = {"Authorization": f"Bearer {user_tokens['access_token']}"}
+    m_h = {"Authorization": f"Bearer {mod_tokens['access_token']}"}
+
+    empty_cart = await client.get("/api/v1/cart", headers=u_h)
+    assert empty_cart.status_code == 200
+    assert empty_cart.json()["items"] == []
+
+    missing_del = await client.delete("/api/v1/cart/items/99999", headers=u_h)
+    assert missing_del.status_code == 404
+
+    m1 = await create_movie(name="Cart Movie 1", year=2020, price="10.00")
+    m2 = await create_movie(name="Cart Movie 2", year=2021, price="12.50")
+
+    add1 = await client.post("/api/v1/cart/items", headers=u_h, json={"movie_id": m1})
+    assert add1.status_code == 201
+    dup1 = await client.post("/api/v1/cart/items", headers=u_h, json={"movie_id": m1})
+    assert dup1.status_code == 409
+
+    add2 = await client.post("/api/v1/cart/items", headers=u_h, json={"movie_id": m2})
+    assert add2.status_code == 201
+
+    assert (
+        await client.delete(f"/api/v1/cart/items/{m2}", headers=u_h)
+    ).status_code == 204
+    assert (
+        await client.delete(f"/api/v1/cart/items/{m2}", headers=u_h)
+    ).status_code == 404
+
+    admin_carts = await client.get("/api/v1/admin/carts", headers=m_h)
+    assert admin_carts.status_code == 200
+    assert len(admin_carts.json()) >= 1
+
+    async with session_factory() as db:
+        u_row = await db.scalar(
+            select(User).where(User.email == "cart_user@example.com")
+        )
+        assert u_row is not None
+        u_id = u_row.id
+
+    user_cart_resp = await client.get(f"/api/v1/admin/carts/{u_id}", headers=m_h)
+    assert user_cart_resp.status_code == 200
+    assert len(user_cart_resp.json()["items"]) == 1
+
+    bad_user_cart = await client.get("/api/v1/admin/carts/999999", headers=m_h)
+    assert bad_user_cart.status_code == 404
+
+    assert (await client.delete("/api/v1/cart", headers=u_h)).status_code == 204
+    await mark_purchased("cart_user@example.com", m1)
+    bought_err = await client.post(
+        "/api/v1/cart/items", headers=u_h, json={"movie_id": m1}
+    )
+    assert bought_err.status_code == 409
+    purchases = await client.get("/api/v1/purchases", headers=u_h)
+    assert purchases.status_code == 200
+    assert purchases.json()["total"] == 1
+
+    prof_get = await client.get("/api/v1/profile", headers=u_h)
+    assert prof_get.status_code == 200
+    assert prof_get.json()["email"] == "cart_user@example.com"
+
+    prof_patch = await client.patch(
+        "/api/v1/profile",
+        headers=u_h,
+        json={"first_name": "Alex", "last_name": "Tester", "info": "Movie fan"},
+    )
+    assert prof_patch.status_code == 200
+    assert prof_patch.json()["first_name"] == "Alex"
+
+    bad_avatar = await client.post(
+        "/api/v1/profile/avatar",
+        headers=u_h,
+        files={"file": ("doc.txt", b"not an image", "text/plain")},
+    )
+    assert bad_avatar.status_code == 400
+
+    monkeypatch.setattr(
+        profile_router,
+        "upload_avatar",
+        lambda uid, content, ct, ext: f"avatars/{uid}.{ext}",
+    )
+    monkeypatch.setattr(profile_router, "delete_avatar", lambda key: None)
+    monkeypatch.setattr(
+        profile_router, "avatar_url", lambda key: f"https://cdn.test/{key}"
+    )
+
+    ok_avatar = await client.post(
+        "/api/v1/profile/avatar",
+        headers=u_h,
+        files={"file": ("pic.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
+    )
+    assert ok_avatar.status_code == 200
+    assert ok_avatar.json()["avatar_url"] is not None
+
+    for prefix in ("stars", "directors", "certifications", "genres"):
+        created = await client.post(
+            f"/api/v1/{prefix}", headers=m_h, json={"name": f"Unique_{prefix}_1"}
+        )
+        assert created.status_code == 201
+        item_id = created.json()["id"]
+
+        assert (await client.get(f"/api/v1/{prefix}/{item_id}")).status_code == 200
+        assert (await client.get(f"/api/v1/{prefix}/999999")).status_code == 404
+        assert (await client.get(f"/api/v1/{prefix}")).status_code == 200
+
+        dup_item = await client.post(
+            f"/api/v1/{prefix}", headers=m_h, json={"name": f"Unique_{prefix}_1"}
+        )
+        assert dup_item.status_code == 409
+
+        upd = await client.put(
+            f"/api/v1/{prefix}/{item_id}",
+            headers=m_h,
+            json={"name": f"Unique_{prefix}_2"},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["name"] == f"Unique_{prefix}_2"
+
+        assert (
+            await client.delete(f"/api/v1/{prefix}/{item_id}", headers=m_h)
+        ).status_code == 204
