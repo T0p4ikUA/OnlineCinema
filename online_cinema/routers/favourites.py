@@ -25,6 +25,7 @@ async def list_favorites(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    """List favorite movies with search, filters and sorting."""
     stmt = (
         select(Movie)
         .join(Favorite, Favorite.movie_id == Movie.id)
@@ -39,6 +40,7 @@ async def add_favorite(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
+    """Add a movie to favorites."""
     await ensure_movie_exists(db, movie_id)
     db.add(Favorite(user_id=user.id, movie_id=movie_id))
     try:
@@ -55,6 +57,7 @@ async def remove_favorite(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
+    """Remove a movie from favorites."""
     result = await db.execute(
         delete(Favorite).where(
             Favorite.user_id == user.id, Favorite.movie_id == movie_id

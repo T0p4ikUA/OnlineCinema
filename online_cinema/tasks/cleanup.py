@@ -10,23 +10,25 @@ from online_cinema.core.config import settings
 from online_cinema.models import ActivationToken, PasswordResetToken, RefreshToken
 
 
-async def _delete_expired() -> int:
+async def delete_expired(session: AsyncSession) -> int:
+    now = datetime.now(timezone.utc)
+    total = 0
+    for model in (ActivationToken, PasswordResetToken, RefreshToken):
+        result = await session.execute(delete(model).where(model.expires_at < now))
+        total += int(result.rowcount)  # type: ignore[attr-defined]
+    await session.commit()
+    return total
+
+
+async def _run() -> int:
     engine = create_async_engine(settings.database_url, poolclass=NullPool)
     try:
         async with AsyncSession(engine) as session:
-            now = datetime.now(timezone.utc)
-            total = 0
-            for model in (ActivationToken, PasswordResetToken, RefreshToken):
-                result = await session.execute(
-                    delete(model).where(model.expires_at < now)
-                )
-                total += int(result.rowcount)  # type: ignore[attr-defined]
-            await session.commit()
-            return total
+            return await delete_expired(session)
     finally:
         await engine.dispose()
 
 
 @celery_app.task
 def delete_expired_activation_tokens() -> int:
-    return asyncio.run(_delete_expired())
+    return asyncio.run(_run())

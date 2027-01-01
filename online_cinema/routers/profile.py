@@ -41,6 +41,7 @@ def _to_response(user: User, profile: UserProfile) -> ProfileResponse:
 async def get_profile(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> ProfileResponse:
+    """Return the current user's profile."""
     profile = await _get_or_create_profile(db, user)
     await db.commit()
     return _to_response(user, profile)
@@ -52,6 +53,7 @@ async def update_profile(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ProfileResponse:
+    """Update the current user's profile fields."""
     profile = await _get_or_create_profile(db, user)
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(profile, field, value)
@@ -65,6 +67,7 @@ async def upload_profile_avatar(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ProfileResponse:
+    """Upload a JPEG, PNG or WebP avatar (up to 2 MB)."""
     content_type = file.content_type or ""
     ext = ALLOWED_TYPES.get(content_type)
     if ext is None:

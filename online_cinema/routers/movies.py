@@ -83,6 +83,7 @@ async def list_movies(
     order: Order = "desc",
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    """Browse the catalog with pagination, filters, sorting and search."""
     stmt = apply_filters(
         select(Movie),
         year_from=year_from,
@@ -99,6 +100,7 @@ async def list_movies(
 
 @router.get("/{movie_id}", response_model=MovieDetail)
 async def get_movie(movie_id: int, db: AsyncSession = Depends(get_db)) -> Movie:
+    """Return detailed information about a movie."""
     return await _get_movie(db, movie_id)
 
 
@@ -108,6 +110,7 @@ async def create_movie(
     _: User = Depends(moderator),
     db: AsyncSession = Depends(get_db),
 ) -> Movie:
+    """Create a movie (moderator)."""
     await _ensure_certification(db, data.certification_id)
     movie = Movie(**data.model_dump(exclude={"genre_ids", "star_ids", "director_ids"}))
     movie.genres = await _load_by_ids(db, Genre, data.genre_ids, "genre")
@@ -129,6 +132,7 @@ async def update_movie(
     _: User = Depends(moderator),
     db: AsyncSession = Depends(get_db),
 ) -> Movie:
+    """Update a movie (moderator)."""
     movie = await _get_movie(db, movie_id)
     payload = data.model_dump(exclude_unset=True)
 
@@ -167,6 +171,7 @@ async def delete_movie(
     _: User = Depends(moderator),
     db: AsyncSession = Depends(get_db),
 ) -> None:
+    """Delete a movie (moderator); purchased movies cannot be deleted."""
     movie = await _get_movie(db, movie_id)
 
     bought = await db.scalar(
