@@ -71,6 +71,8 @@ markers = [
 [tool.coverage.run]
 source = ["online_cinema"]
 omit = ["online_cinema/scripts/*"]
+concurrency = ["greenlet", "thread"]
+branch = true
 
 [tool.coverage.report]
 show_missing = true

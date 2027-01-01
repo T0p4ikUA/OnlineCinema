@@ -3,8 +3,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from online_cinema.models import User
-from online_cinema.models import UserGroupEnum
+from online_cinema.models import User, UserGroupEnum
 from online_cinema.routers import profile
 from tests.conftest import MakeUser
 

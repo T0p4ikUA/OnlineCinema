@@ -5,7 +5,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from online_cinema.models import ActivationToken, User
+from online_cinema.models import ActivationToken, User, UserGroup, UserGroupEnum
 from tests.conftest import MakeUser
 
 API = "/api/v1/accounts"
@@ -166,3 +166,186 @@ async def test_accounts_auth_and_profile_lifecycle(
             json={"refresh_token": tokens["refresh_token"]},
         )
         assert refresh_resp.status_code in (200, 401, 404, 422)
+
+
+async def test_register_activate_and_resend_branches(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    sent_emails: list[tuple[str, str]],
+) -> None:
+    email = "acc_branches@example.com"
+    pwd = "Str0ng!Pass"
+
+    r1 = await client.post(
+        "/api/v1/accounts/register", json={"email": email, "password": pwd}
+    )
+    assert r1.status_code == 201
+
+    r2 = await client.post(
+        "/api/v1/accounts/register", json={"email": email, "password": pwd}
+    )
+    assert r2.status_code == 409
+
+    token = sent_emails[-1][1]
+    async with session_factory() as s:
+        row = await s.scalar(
+            select(ActivationToken).where(ActivationToken.token == token)
+        )
+        assert row is not None
+        row.expires_at = datetime.now(timezone.utc) - timedelta(hours=2)
+        await s.commit()
+
+    expired = await client.get("/api/v1/accounts/activate", params={"token": token})
+    assert expired.status_code == 400
+
+    resent = await client.post(
+        "/api/v1/accounts/resend-activation", json={"email": email}
+    )
+    assert resent.status_code == 200
+    new_token = sent_emails[-1][1]
+
+    activated = await client.get(
+        "/api/v1/accounts/activate", params={"token": new_token}
+    )
+    assert activated.status_code == 200
+
+    resent_active = await client.post(
+        "/api/v1/accounts/resend-activation", json={"email": email}
+    )
+    assert resent_active.status_code == 200
+
+
+async def test_activate_orphan_token_and_missing_user_group_500(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    sent_emails: list[tuple[str, str]],
+) -> None:
+    await client.post(
+        f"{API}/register",
+        json={"email": "orphan_user@example.com", "password": "Str0ng!Pass"},
+    )
+    orphan_token = sent_emails[-1][1]
+
+    async with session_factory() as s:
+        user = await s.scalar(
+            select(User).where(User.email == "orphan_user@example.com")
+        )
+        assert user is not None
+        await s.delete(user)
+        await s.commit()
+
+    act_orphan = await client.get(f"{API}/activate", params={"token": orphan_token})
+    assert act_orphan.status_code == 400
+
+    async with session_factory() as s:
+        grp = await s.scalar(
+            select(UserGroup).where(UserGroup.name == UserGroupEnum.USER)
+        )
+        grp_id = grp.id if grp is not None else None
+        if grp is not None:
+            await s.delete(grp)
+            await s.commit()
+
+    missing_group = await client.post(
+        f"{API}/register",
+        json={"email": "no_group@example.com", "password": "Str0ng!Pass"},
+    )
+    assert missing_group.status_code == 500
+
+    if grp_id is not None:
+        async with session_factory() as s:
+            if (
+                await s.scalar(
+                    select(UserGroup).where(UserGroup.name == UserGroupEnum.USER)
+                )
+            ) is None:
+                s.add(UserGroup(id=grp_id, name=UserGroupEnum.USER))
+                await s.commit()
+
+
+async def test_register_integrity_error_returns_409(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+
+    email = "race_dup@example.com"
+    pwd = "Str0ng!Pass"
+
+    async with session_factory() as s:
+        grp = await s.scalar(
+            select(UserGroup).where(UserGroup.name == UserGroupEnum.USER)
+        )
+        assert grp is not None
+        s.add(
+            User(
+                email=email,
+                hashed_password="hashed-already",
+                group_id=grp.id,
+                is_active=True,
+            )
+        )
+        await s.commit()
+
+    orig_scalar = None
+
+    class _FakeResult:
+        def __init__(self, real_result: object) -> None:
+            self._real = real_result
+
+    async def _fake_scalar(
+        self: AsyncSession, stmt: object, *args: object, **kwargs: object
+    ) -> object:
+        sql_text = str(stmt)
+        if "users.id" in sql_text:
+            return None
+        return await orig_scalar(self, stmt, *args, **kwargs)
+
+    orig_scalar = AsyncSession.scalar
+    monkeypatch.setattr(AsyncSession, "scalar", _fake_scalar)
+
+    resp = await client.post(
+        f"{API}/register",
+        json={"email": email, "password": pwd},
+    )
+    assert resp.status_code == 409
+
+
+async def test_resend_activation_for_existing_inactive_user_replaces_token(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    sent_emails: list[tuple[str, str]],
+) -> None:
+    email = "inactive_resend@example.com"
+    pwd = "Str0ng!Pass"
+
+    reg = await client.post(
+        f"{API}/register",
+        json={"email": email, "password": pwd},
+    )
+    assert reg.status_code == 201
+    first_token = sent_emails[-1][1]
+
+    resend = await client.post(
+        f"{API}/resend-activation",
+        json={"email": email.upper()},
+    )
+    assert resend.status_code == 200
+    assert len(sent_emails) >= 2
+    second_token = sent_emails[-1][1]
+    assert second_token != first_token
+
+    async with session_factory() as s:
+        tokens = list(
+            await s.scalars(
+                select(ActivationToken).join(User).where(User.email == email)
+            )
+        )
+        assert len(tokens) == 1
+        assert tokens[0].token == second_token
+
+    old_try = await client.get(f"{API}/activate", params={"token": first_token})
+    assert old_try.status_code == 400
+
+    new_try = await client.get(f"{API}/activate", params={"token": second_token})
+    assert new_try.status_code == 200

@@ -1,9 +1,7 @@
 import pytest
-
-from tests.conftest import CreateMovie
 from httpx import AsyncClient
 
-from tests.conftest import MakeUser, bearer
+from tests.conftest import CreateMovie, MakeUser, bearer
 
 PATHS = ["genres", "stars", "directors", "certifications"]
 
@@ -11,9 +9,7 @@ PATHS = ["genres", "stars", "directors", "certifications"]
 async def _create(
     client: AsyncClient, path: str, name: str, headers: dict[str, str]
 ) -> int:
-    resp = await client.post(
-        f"/api/v1/{path}", headers=headers, json={"name": name}
-    )
+    resp = await client.post(f"/api/v1/{path}", headers=headers, json={"name": name})
     assert resp.status_code == 201
     return int(resp.json()["id"])
 
@@ -118,7 +114,15 @@ async def test_reference_delete_conflict_when_used_by_movie(
     )
     assert created.status_code == 201
 
-    assert (await client.delete(f"/api/v1/certifications/{cert_id}", headers=mod_headers)).status_code == 409
-    assert (await client.delete(f"/api/v1/genres/{genre_id}", headers=mod_headers)).status_code == 204
-    assert (await client.delete(f"/api/v1/stars/{star_id}", headers=mod_headers)).status_code == 204
-    assert (await client.delete(f"/api/v1/directors/{dir_id}", headers=mod_headers)).status_code in (204, 409)
+    assert (
+        await client.delete(f"/api/v1/certifications/{cert_id}", headers=mod_headers)
+    ).status_code == 409
+    assert (
+        await client.delete(f"/api/v1/genres/{genre_id}", headers=mod_headers)
+    ).status_code == 204
+    assert (
+        await client.delete(f"/api/v1/stars/{star_id}", headers=mod_headers)
+    ).status_code == 204
+    assert (
+        await client.delete(f"/api/v1/directors/{dir_id}", headers=mod_headers)
+    ).status_code in (204, 409)

@@ -391,3 +391,233 @@ async def test_reaction_and_rating_overwrite_and_delete(
 
     del_rate = await client.delete(f"/api/v1/movies/{movie_id}/rating", headers=h)
     assert del_rate.status_code == 204
+
+
+async def test_comments_pagination_unlike_and_missing_targets(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+) -> None:
+    movie_id = await create_movie(
+        name="Comments Pagination Movie", year=2021, price="10.00"
+    )
+    u1 = await make_user(email="comm_page_1@example.com")
+    u2 = await make_user(email="comm_page_2@example.com")
+    h1 = _h(u1)
+    h2 = _h(u2)
+
+    assert (await client.get("/api/v1/movies/999999/comments")).status_code == 404
+
+    c1 = await client.post(
+        f"/api/v1/movies/{movie_id}/comments", headers=h1, json={"text": "One"}
+    )
+    c2 = await client.post(
+        f"/api/v1/movies/{movie_id}/comments", headers=h1, json={"text": "Two"}
+    )
+    assert c1.status_code == 201
+    assert c2.status_code == 201
+    c1_id = c1.json()["id"]
+
+    page = await client.get(
+        f"/api/v1/movies/{movie_id}/comments", params={"skip": 1, "limit": 1}
+    )
+    assert page.status_code == 200
+    assert len(page.json()) == 1
+
+    liked = await client.post(f"/api/v1/comments/{c1_id}/like", headers=h2)
+    assert liked.status_code == 200
+
+    unliked = await client.delete(f"/api/v1/comments/{c1_id}/like", headers=h2)
+    assert unliked.status_code == 204
+
+    assert (
+        await client.delete("/api/v1/comments/999999", headers=h1)
+    ).status_code == 404
+
+
+async def test_comments_and_stats_missing_entities_and_empty_stats(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+) -> None:
+    user = await make_user(email="edge_social@example.com")
+    h = _h(user)
+    movie_id = await create_movie(name="Fresh Stats Movie", year=2023, price="10.00")
+    other_id = await create_movie(name="Other Stats Movie", year=2024, price="11.00")
+
+    fresh_stats = await _stats(client, movie_id)
+    assert fresh_stats["average_rating"] is None
+    assert fresh_stats["ratings_count"] == 0
+    assert fresh_stats["comments_count"] == 0
+
+    assert (await client.get("/api/v1/movies/999999/stats")).status_code == 404
+    assert (
+        await client.delete("/api/v1/movies/999999/reaction", headers=h)
+    ).status_code == 404
+    assert (
+        await client.delete("/api/v1/movies/999999/rating", headers=h)
+    ).status_code == 404
+
+    assert (await client.get("/api/v1/movies/999999/comments")).status_code == 404
+    assert (
+        await client.post(
+            "/api/v1/movies/999999/comments", headers=h, json={"text": "No movie"}
+        )
+    ).status_code == 404
+    assert (
+        await client.post("/api/v1/comments/999999/like", headers=h)
+    ).status_code == 404
+    assert (
+        await client.delete("/api/v1/comments/999999", headers=h)
+    ).status_code == 404
+
+    parent = await client.post(
+        f"/api/v1/movies/{movie_id}/comments", headers=h, json={"text": "Parent"}
+    )
+    assert parent.status_code == 201
+    parent_id = parent.json()["id"]
+
+    wrong_parent = await client.post(
+        f"/api/v1/movies/{other_id}/comments",
+        headers=h,
+        json={"text": "Cross movie reply", "parent_id": parent_id},
+    )
+    assert wrong_parent.status_code == 404
+
+    like_resp = await client.post(f"/api/v1/comments/{parent_id}/like", headers=h)
+    assert like_resp.status_code == 200
+    unlike_resp = await client.delete(f"/api/v1/comments/{parent_id}/like", headers=h)
+    assert unlike_resp.status_code == 204
+
+
+async def test_comments_full_likes_replies_and_mod_cascade_delete(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+) -> None:
+    movie_id = await create_movie(name="Comments Full Flow", year=2022, price="10.00")
+    author = await make_user(email="comment_author@example.com")
+    replier = await make_user(email="comment_replier@example.com")
+    mod = await make_user(
+        email="comment_mod@example.com", group=UserGroupEnum.MODERATOR
+    )
+
+    ah = _h(author)
+    rh = _h(replier)
+    mh = _h(mod)
+    comments_url = f"/api/v1/movies/{movie_id}/comments"
+
+    root = await client.post(comments_url, headers=ah, json={"text": "Root comment"})
+    assert root.status_code == 201
+    root_id = root.json()["id"]
+
+    reply = await client.post(
+        comments_url,
+        headers=rh,
+        json={"text": "Reply from another user", "parent_id": root_id},
+    )
+    assert reply.status_code == 201
+
+    like_other = await client.post(f"/api/v1/comments/{root_id}/like", headers=rh)
+    assert like_other.status_code == 200
+    assert like_other.json()["message"] == "Liked"
+
+    like_dup = await client.post(f"/api/v1/comments/{root_id}/like", headers=rh)
+    assert like_dup.status_code == 200
+    assert like_dup.json()["message"] == "Already liked"
+
+    listed = await client.get(comments_url, params={"skip": 0, "limit": 20})
+    assert listed.status_code == 200
+    items = listed.json()
+    assert len(items) == 2
+    root_item = next(c for c in items if c["id"] == root_id)
+    assert root_item["likes_count"] == 1
+    assert root_item["author"] == "comment_author"
+
+    notes = await client.get("/api/v1/notifications", headers=ah)
+    assert notes.status_code == 200
+    assert len(notes.json()) >= 2
+
+    unlike_other = await client.delete(f"/api/v1/comments/{root_id}/like", headers=rh)
+    assert unlike_other.status_code == 204
+
+    listed_after_unlike = await client.get(comments_url)
+    assert listed_after_unlike.status_code == 200
+    root_after = next(c for c in listed_after_unlike.json() if c["id"] == root_id)
+    assert root_after["likes_count"] == 0
+
+    mod_del = await client.delete(f"/api/v1/comments/{root_id}", headers=mh)
+    assert mod_del.status_code == 204
+    assert (await client.get(comments_url)).json() == []
+
+
+async def test_reply_to_nonexistent_comment(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+) -> None:
+    movie_id = await create_movie()
+    user = await make_user()
+    headers = _h(user)
+
+    response = await client.post(
+        f"/api/v1/movies/{movie_id}/comments",
+        headers=headers,
+        json={
+            "text": "Reply to missing comment",
+            "parent_id": 999999,
+        },
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Parent comment not found"
+
+
+async def test_list_comments_empty(
+    client: AsyncClient,
+    create_movie: CreateMovie,
+) -> None:
+    movie_id = await create_movie()
+
+    response = await client.get(f"/api/v1/movies/{movie_id}/comments")
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+async def test_comments_invalid_pagination(
+    client: AsyncClient,
+    create_movie: CreateMovie,
+) -> None:
+    movie_id = await create_movie()
+    url = f"/api/v1/movies/{movie_id}/comments"
+
+    negative_skip = await client.get(url, params={"skip": -1})
+    assert negative_skip.status_code == 422
+
+    zero_limit = await client.get(url, params={"limit": 0})
+    assert zero_limit.status_code == 422
+
+    excessive_limit = await client.get(url, params={"limit": 201})
+    assert excessive_limit.status_code == 422
+
+
+async def test_delete_comment_requires_auth(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+) -> None:
+    movie_id = await create_movie()
+    user = await make_user()
+
+    comment = await client.post(
+        f"/api/v1/movies/{movie_id}/comments",
+        headers=_h(user),
+        json={"text": "Test comment"},
+    )
+
+    comment_id = comment.json()["id"]
+
+    response = await client.delete(f"/api/v1/comments/{comment_id}")
+
+    assert response.status_code == 401

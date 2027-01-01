@@ -121,7 +121,7 @@ The full list with schemas and examples is in the interactive documentation.
 
 ## Tests
 
-The suite has 95 tests: unit, integration and functional. Stripe and email
+The suite has 152 tests: unit, integration and functional. Stripe and email
 sending are mocked, so no external services or keys are needed.
 
 ```bash

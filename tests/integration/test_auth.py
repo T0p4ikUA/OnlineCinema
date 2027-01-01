@@ -1,8 +1,6 @@
-import pytest
-
 from datetime import datetime, timedelta, timezone
-from online_cinema.models import RefreshToken
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -10,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from online_cinema.models import (
     ActivationToken,
     PasswordResetToken,
+    RefreshToken,
     User,
     UserGroupEnum,
 )
@@ -329,9 +328,7 @@ async def test_auth_refresh_edge_cases_and_inactive_user(
         row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=5)
         await s.commit()
 
-    expired = await client.post(
-        f"{API}/refresh", json={"refresh_token": refresh_token}
-    )
+    expired = await client.post(f"{API}/refresh", json={"refresh_token": refresh_token})
     assert expired.status_code == 401
 
     fresh = await make_user(email="deact_refresh@example.com")

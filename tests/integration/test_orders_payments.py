@@ -867,7 +867,9 @@ async def test_fulfill_checkout_uses_client_reference_id_and_sends_email(
     }
     resp = await _webhook(client, event)
     assert resp.status_code == 200
-    assert (await client.get(f"{ORDERS}/{order['id']}", headers=headers)).json()["status"] == "PAID"
+    assert (await client.get(f"{ORDERS}/{order['id']}", headers=headers)).json()[
+        "status"
+    ] == "PAID"
     assert sent_payment_emails == [("ref_buyer@example.com", order["id"], "12.50")]
 
 
@@ -890,7 +892,9 @@ async def test_fulfill_canceled_order_triggers_refund(
     )
     assert resp.status_code == 200
     assert fake_stripe.refunds == ["pi_canceled_order"]
-    assert (await client.get(f"{ORDERS}/{order['id']}", headers=headers)).json()["status"] == "CANCELED"
+    assert (await client.get(f"{ORDERS}/{order['id']}", headers=headers)).json()[
+        "status"
+    ] == "CANCELED"
 
 
 @pytest.mark.usefixtures("trust_webhooks")
@@ -919,4 +923,138 @@ async def test_expired_active_session_marks_payment_canceled(
     payments_list = (await client.get("/api/v1/payments", headers=headers)).json()
     assert len(payments_list) == 1
     assert payments_list[0]["status"] == "CANCELED"
-    assert (await client.get(f"{ORDERS}/{order['id']}", headers=headers)).json()["status"] == "PENDING"
+    assert (await client.get(f"{ORDERS}/{order['id']}", headers=headers)).json()[
+        "status"
+    ] == "PENDING"
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_payments_refund_success_and_admin_date_filters(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    fake_stripe: FakeStripe,
+) -> None:
+    buyer_tokens = await make_user(email="refund_filter_buyer@example.com")
+    mod_tokens = await make_user(
+        email="refund_filter_mod@example.com", group=UserGroupEnum.MODERATOR
+    )
+    bh = _h(buyer_tokens)
+    mh = _h(mod_tokens)
+
+    movie_id = await create_movie(name="Refundable Film", year=2022, price="15.00")
+    order = await _paid_order(client, bh, fake_stripe, [movie_id])
+
+    hist_all = await client.get("/api/v1/payments", headers=bh)
+    assert hist_all.status_code == 200
+    assert len(hist_all.json()) == 1
+
+    admin_filtered = await client.get(
+        "/api/v1/admin/payments",
+        headers=mh,
+        params={
+            "user_id": order["user_id"],
+            "status": "SUCCESSFUL",
+            "date_from": "2020-01-01",
+            "date_to": "2099-12-31",
+            "skip": 0,
+            "limit": 10,
+        },
+    )
+    assert admin_filtered.status_code == 200
+    assert len(admin_filtered.json()) == 1
+
+    refunded = await client.post(f"{ORDERS}/{order['id']}/refund", headers=bh)
+    assert refunded.status_code == 200
+    assert refunded.json()["status"] == "CANCELED"
+
+
+@pytest.mark.usefixtures("trust_webhooks")
+async def test_payments_refund_errors_and_history_filters(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    fake_stripe: FakeStripe,
+) -> None:
+    buyer = _h(await make_user(email="pay_err_buyer@example.com"))
+    m1 = await create_movie(name="Pay Err 1", year=2021, price="10.00")
+    m2 = await create_movie(name="Pay Err 2", year=2022, price="12.00")
+
+    pending_order = await _order(client, buyer, [m1])
+    refund_pending = await client.post(
+        f"{ORDERS}/{pending_order['id']}/refund", headers=buyer
+    )
+    assert refund_pending.status_code == 409
+
+    paid_ord = await _paid_order(client, buyer, fake_stripe, [m2])
+    pay_again = await client.post(f"{ORDERS}/{paid_ord['id']}/pay", headers=buyer)
+    assert pay_again.status_code == 409
+
+    all_payments = await client.get("/api/v1/payments", headers=buyer)
+    assert all_payments.status_code == 200
+    assert len(all_payments.json()) == 1
+
+    canceled_page = await client.get(
+        "/api/v1/payments/cancel", params={"order_id": pending_order["id"]}
+    )
+    assert canceled_page.status_code == 200
+    assert canceled_page.json()["recommendations"]
+
+
+async def test_create_order_mixed_skipped_reasons_and_admin_date_range(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    mark_purchased: MarkPurchased,
+    fake_stripe: FakeStripe,
+) -> None:
+    m_bought = await create_movie(name="Bought Skip", year=2018, price="10.00")
+    m_pending = await create_movie(name="Pending Skip", year=2019, price="12.00")
+    m_ok = await create_movie(name="Available Buy", year=2020, price="9.00")
+
+    buyer = _h(await make_user(email="mixed_skip@example.com"))
+    mod = _h(
+        await make_user(email="mixed_mod@example.com", group=UserGroupEnum.MODERATOR)
+    )
+
+    pending_order = await _order(client, buyer, [m_pending])
+    await _pay(client, buyer, pending_order["id"])
+    assert len(fake_stripe.sessions) == 1
+
+    await mark_purchased("mixed_skip@example.com", m_bought)
+
+    bought_add = await client.post(
+        "/api/v1/cart/items", headers=buyer, json={"movie_id": m_bought}
+    )
+    assert bought_add.status_code == 409
+
+    added = await client.post(
+        "/api/v1/cart/items", headers=buyer, json={"movie_id": m_ok}
+    )
+    assert added.status_code == 201, added.json()
+
+    created = await client.post(ORDERS, headers=buyer)
+    assert created.status_code == 201
+    body = created.json()
+    assert [i["movie_id"] for i in body["order"]["items"]] == [m_ok]
+    assert [s["movie_id"] for s in body["skipped"]] == [m_pending]
+    assert body["skipped"][0]["reason"] == "Already in another pending order"
+
+    canceled = await client.post(
+        f"{ORDERS}/{pending_order['id']}/cancel", headers=buyer
+    )
+    assert canceled.status_code == 200
+    assert fake_stripe.expired == [fake_stripe.sessions[0]["id"]]
+
+    admin_range = await client.get(
+        "/api/v1/admin/orders",
+        headers=mod,
+        params={
+            "date_from": "2020-01-01",
+            "date_to": "2099-12-31",
+            "skip": 0,
+            "limit": 5,
+        },
+    )
+    assert admin_range.status_code == 200
+    assert len(admin_range.json()) >= 2

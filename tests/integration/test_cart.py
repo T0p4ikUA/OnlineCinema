@@ -322,9 +322,76 @@ async def test_profile_update_avatar_and_cart_edge_cases(
         files={"file": ("avatar.png", b"\x89PNG\r\n\x1a\nimg", "image/png")},
     )
     assert ok_file.status_code == 200
-    assert ok_file.json()["avatar_url"] == "https://files.test/u/1.png" or ok_file.json()["avatar_url"].startswith("https://files.test/u/")
+    assert ok_file.json()[
+        "avatar_url"
+    ] == "https://files.test/u/1.png" or ok_file.json()["avatar_url"].startswith(
+        "https://files.test/u/"
+    )
 
     m_id = await create_movie(name="Cart Edge Movie", year=2022, price="11.00")
     await mark_purchased("prof_edge@example.com", m_id)
     dup_bought = await client.post(ITEMS, headers=h, json={"movie_id": m_id})
     assert dup_bought.status_code == 409
+
+
+async def test_cart_admin_listing_pagination_and_missing_user(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+) -> None:
+    u1 = await make_user(email="cart_admin_1@example.com")
+    u2 = await make_user(email="cart_admin_2@example.com")
+    mod = await make_user(
+        email="cart_admin_mod@example.com", group=UserGroupEnum.MODERATOR
+    )
+
+    h1 = _h(u1)
+    h2 = _h(u2)
+    mh = _h(mod)
+
+    m1 = await create_movie(name="Cart Admin One", year=2018, price="8.50")
+    m2 = await create_movie(name="Cart Admin Two", year=2019, price="11.50")
+
+    assert (
+        await client.post(ITEMS, headers=h1, json={"movie_id": m1})
+    ).status_code == 201
+    assert (
+        await client.post(ITEMS, headers=h2, json={"movie_id": m2})
+    ).status_code == 201
+
+    paged = await client.get(
+        "/api/v1/admin/carts", headers=mh, params={"skip": 0, "limit": 1}
+    )
+    assert paged.status_code == 200
+    assert len(paged.json()) == 1
+
+    not_found = await client.get("/api/v1/admin/carts/999999", headers=mh)
+    assert not_found.status_code == 404
+
+
+async def test_cart_add_remove_item_and_purchased_block(
+    client: AsyncClient,
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+    mark_purchased: MarkPurchased,
+) -> None:
+    headers = _h(await make_user(email="cart_item_ops@example.com"))
+    m1 = await create_movie(name="Cart Op 1", year=2020, price="7.50")
+    m2 = await create_movie(name="Cart Op 2", year=2021, price="12.50")
+
+    r1 = await client.post(ITEMS, headers=headers, json={"movie_id": m1})
+    assert r1.status_code == 201
+    assert r1.json()["total_price"] == "7.50"
+
+    r2 = await client.post(ITEMS, headers=headers, json={"movie_id": m2})
+    assert r2.status_code == 201
+    assert r2.json()["total_price"] == "20.00"
+
+    rem = await client.delete(f"{ITEMS}/{m1}", headers=headers)
+    assert rem.status_code == 204
+    rem_again = await client.delete(f"{ITEMS}/{m1}", headers=headers)
+    assert rem_again.status_code == 404
+
+    await mark_purchased("cart_item_ops@example.com", m2)
+    blocked = await client.post(ITEMS, headers=headers, json={"movie_id": m2})
+    assert blocked.status_code == 409

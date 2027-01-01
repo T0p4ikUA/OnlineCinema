@@ -336,3 +336,186 @@ async def test_update_to_duplicate_is_conflict(
         json={"name": "Inception", "year": 2010},
     )
     assert resp.status_code == 409
+
+
+async def test_movies_search_sort_update_and_delete_branches(
+    client: AsyncClient,
+    mod_headers: dict[str, str],
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+) -> None:
+    cert_a = await _create(client, "certifications", "PG-13-X", mod_headers)
+    cert_b = await _create(client, "certifications", "R-X", mod_headers)
+    genre_a = await _create(client, "genres", "Action-X", mod_headers)
+    genre_b = await _create(client, "genres", "SciFi-X", mod_headers)
+    star_a = await _create(client, "stars", "Actor Alpha", mod_headers)
+    dir_a = await _create(client, "directors", "Director Omega", mod_headers)
+
+    m1_resp = await client.post(
+        MOVIES,
+        headers=mod_headers,
+        json=_payload(
+            cert_a,
+            name="Starship One",
+            year=2018,
+            time=130,
+            imdb=7.8,
+            votes=50000,
+            price="14.00",
+            genre_ids=[genre_a],
+            star_ids=[star_a],
+            director_ids=[dir_a],
+        ),
+    )
+    assert m1_resp.status_code == 201
+    m1_id = m1_resp.json()["id"]
+
+    m2_id = await create_movie(name="Starship Two", year=2022, price="8.00")
+
+    search_q = await client.get(
+        MOVIES,
+        params={
+            "search": "Starship",
+            "genre_id": genre_a,
+            "year_from": 2015,
+            "year_to": 2020,
+            "imdb_min": 7.0,
+            "imdb_max": 8.5,
+            "sort_by": "price",
+            "order": "desc",
+        },
+    )
+    assert search_q.status_code == 200
+    assert [m["id"] for m in search_q.json()["items"]] == [m1_id]
+
+    patch_ok = await client.patch(
+        f"{MOVIES}/{m1_id}",
+        headers=mod_headers,
+        json={
+            "name": "Starship One Updated",
+            "price": "15.50",
+            "certification_id": cert_b,
+            "genre_ids": [genre_b],
+            "star_ids": [],
+            "director_ids": [],
+        },
+    )
+    assert patch_ok.status_code == 200
+    assert patch_ok.json()["name"] == "Starship One Updated"
+    assert patch_ok.json()["price"] == "15.50"
+
+    assert (await client.get(f"{MOVIES}/999999")).status_code == 404
+    assert (
+        await client.patch(
+            f"{MOVIES}/999999", headers=mod_headers, json={"price": "5.00"}
+        )
+    ).status_code == 404
+    assert (
+        await client.delete(f"{MOVIES}/999999", headers=mod_headers)
+    ).status_code == 404
+
+    user_tokens = await make_user(email="plain_movie_user@example.com")
+    user_h = {"Authorization": f"Bearer {user_tokens['access_token']}"}
+    assert (
+        await client.post(MOVIES, headers=user_h, json=_payload(cert_a, name="Nope"))
+    ).status_code == 403
+
+    assert (
+        await client.delete(f"{MOVIES}/{m2_id}", headers=mod_headers)
+    ).status_code == 204
+    assert (
+        await client.delete(f"{MOVIES}/{m1_id}", headers=mod_headers)
+    ).status_code == 204
+
+
+async def test_movies_load_ids_duplicate_and_cart_delete_flow(
+    client: AsyncClient,
+    mod_headers: dict[str, str],
+    make_user: MakeUser,
+    create_movie: CreateMovie,
+) -> None:
+    cert_id = await _create(client, "certifications", "PG-13-M", mod_headers)
+    genre_id = await _create(client, "genres", "Drama-M", mod_headers)
+    star_id = await _create(client, "stars", "Star-M", mod_headers)
+    dir_id = await _create(client, "directors", "Director-M", mod_headers)
+
+    for bad_ids in (
+        {"genre_ids": [999999]},
+        {"star_ids": [999999]},
+        {"director_ids": [999999]},
+    ):
+        resp = await client.post(
+            MOVIES,
+            headers=mod_headers,
+            json=_payload(cert_id, name="Invalid Ref Movie", **bad_ids),
+        )
+        assert resp.status_code == 422
+
+    created = await client.post(
+        MOVIES,
+        headers=mod_headers,
+        json=_payload(
+            cert_id,
+            name="Full Movie",
+            year=2021,
+            time=120,
+            genre_ids=[genre_id],
+            star_ids=[star_id],
+            director_ids=[dir_id],
+        ),
+    )
+    assert created.status_code == 201
+    movie_id = created.json()["id"]
+
+    dup = await client.post(
+        MOVIES,
+        headers=mod_headers,
+        json=_payload(
+            cert_id,
+            name="Full Movie",
+            year=2021,
+            time=120,
+        ),
+    )
+    assert dup.status_code == 409
+
+    patched = await client.patch(
+        f"{MOVIES}/{movie_id}",
+        headers=mod_headers,
+        json={
+            "genre_ids": [genre_id],
+            "star_ids": [star_id],
+            "director_ids": [dir_id],
+            "gross": None,
+        },
+    )
+    assert patched.status_code == 200
+    assert patched.json()["gross"] is None
+
+    other_id = await create_movie(name="Other Movie For Dup", year=2022, price="10.00")
+    dup_patch = await client.patch(
+        f"{MOVIES}/{other_id}",
+        headers=mod_headers,
+        json={
+            "name": "Full Movie",
+            "year": 2021,
+            "time": 120,
+        },
+    )
+    assert dup_patch.status_code == 409
+
+    viewer = await make_user(email="cart_block_viewer@example.com")
+    vh = {"Authorization": f"Bearer {viewer['access_token']}"}
+    add_cart = await client.post(
+        "/api/v1/cart/items", headers=vh, json={"movie_id": movie_id}
+    )
+    assert add_cart.status_code == 201
+
+    blocked = await client.delete(f"{MOVIES}/{movie_id}", headers=mod_headers)
+    assert blocked.status_code == 409
+
+    forced = await client.delete(
+        f"{MOVIES}/{movie_id}", headers=mod_headers, params={"force": "true"}
+    )
+    assert forced.status_code == 204
+    assert (await client.get(f"{MOVIES}/{movie_id}")).status_code == 404
