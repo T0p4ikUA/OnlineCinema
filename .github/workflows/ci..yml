@@ -1,9 +1,12 @@
-name: CI
+name: CI/CD
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, dev]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   quality:
@@ -55,15 +58,72 @@ jobs:
       - name: Mypy
         run: poetry run mypy online_cinema
 
-      - name: Pytest
+      - name: Pytest with coverage
         env:
           POSTGRES_USER: cinema
           POSTGRES_PASSWORD: cinema
           POSTGRES_DB: cinema_test
           POSTGRES_HOST: localhost
           POSTGRES_PORT: 5432
-          SECRET_KEY: ci-secret
+          SECRET_KEY: ci-secret-key-that-is-long-enough-for-hs256
           MINIO_ENDPOINT: http://localhost:9000
           MINIO_ROOT_USER: minioadmin
           MINIO_ROOT_PASSWORD: minioadmin
-        run: poetry run pytest --cov=online_cinema
+        run: >
+          poetry run pytest
+          --cov=online_cinema
+          --cov-report=term-missing
+          --cov-report=xml
+          --cov-fail-under=80
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+
+  deploy:
+    needs: quality
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: production-deploy
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USER: ${{ secrets.EC2_USER }}
+      SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+      - name: Sync files
+        run: |
+          rsync -az --delete -e "ssh -i ~/.ssh/deploy_key" \
+            --exclude '.git' --exclude '.github' --exclude '.env' \
+            --exclude 'venv' --exclude '.venv' --exclude 'tests' \
+            --exclude '__pycache__' --exclude '.pytest_cache' \
+            --exclude '.mypy_cache' --exclude 'celerybeat-schedule*' \
+            ./ "$EC2_USER@$EC2_HOST:/opt/online-cinema/"
+
+      - name: Rebuild and restart services
+        run: |
+          ssh -i ~/.ssh/deploy_key "$EC2_USER@$EC2_HOST" \
+            "cd /opt/online-cinema && docker compose -f docker-compose.prod.yml up -d --build --remove-orphans && docker image prune -f"
+
+      - name: Health check
+        run: |
+          for i in $(seq 1 24); do
+            if ssh -i ~/.ssh/deploy_key "$EC2_USER@$EC2_HOST" "curl -fsS http://localhost:8000/health"; then
+              exit 0
+            fi
+            echo "Waiting for the application..."
+            sleep 5
+          done
+          echo "Deployment health check failed"
+          exit 1

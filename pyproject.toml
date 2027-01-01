@@ -60,4 +60,20 @@ mypy_path = "."
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = [
+    "unit: fast tests without a database",
+    "integration: endpoints together with the database",
+    "functional: end-to-end user scenarios",
+]
+
+[tool.coverage.run]
+source = ["online_cinema"]
+omit = ["online_cinema/scripts/*"]
+concurrency = ["greenlet", "thread"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+exclude_lines = ["pragma: no cover", "if __name__ == .__main__.:"]

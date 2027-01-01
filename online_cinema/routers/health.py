@@ -9,5 +9,6 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health")
 async def health(db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+    """Check that the service and the database are available."""
     await db.execute(text("SELECT 1"))
     return {"status": "ok"}

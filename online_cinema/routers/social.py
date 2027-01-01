@@ -25,6 +25,7 @@ async def set_reaction(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
+    """Like or dislike a movie."""
     await ensure_movie_exists(db, movie_id)
     row = await db.scalar(
         select(MovieReaction).where(
@@ -47,6 +48,7 @@ async def remove_reaction(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
+    """Remove your like or dislike."""
     await ensure_movie_exists(db, movie_id)
     await db.execute(
         delete(MovieReaction).where(
@@ -63,6 +65,7 @@ async def set_rating(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
+    """Rate a movie from 1 to 10."""
     await ensure_movie_exists(db, movie_id)
     row = await db.scalar(
         select(MovieRating).where(
@@ -83,6 +86,7 @@ async def remove_rating(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
+    """Remove your rating."""
     await ensure_movie_exists(db, movie_id)
     await db.execute(
         delete(MovieRating).where(
@@ -94,6 +98,7 @@ async def remove_rating(
 
 @router.get("/{movie_id}/stats", response_model=MovieStats)
 async def movie_stats(movie_id: int, db: AsyncSession = Depends(get_db)) -> MovieStats:
+    """Return likes, dislikes, average rating and comment counts."""
     await ensure_movie_exists(db, movie_id)
 
     reaction_rows = await db.execute(

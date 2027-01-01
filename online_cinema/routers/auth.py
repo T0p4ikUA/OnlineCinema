@@ -40,6 +40,7 @@ async def _revoke_refresh_tokens(db: AsyncSession, user_id: int) -> None:
 async def login(
     data: LoginRequest, db: AsyncSession = Depends(get_db)
 ) -> TokenPairResponse:
+    """Log in and receive an access/refresh token pair."""
     user = await db.scalar(select(User).where(User.email == data.email.lower()))
     if user is None or not verify_password(data.password, user.hashed_password):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
@@ -57,6 +58,7 @@ async def login(
 async def refresh_access_token(
     data: RefreshRequest, db: AsyncSession = Depends(get_db)
 ) -> AccessTokenResponse:
+    """Exchange a valid refresh token for a new access token."""
     invalid = HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid refresh token")
     try:
         user_id = decode_token(data.refresh_token, "refresh")
@@ -83,6 +85,7 @@ async def refresh_access_token(
 async def logout(
     data: LogoutRequest, db: AsyncSession = Depends(get_db)
 ) -> MessageResponse:
+    """Log out by revoking the given refresh token."""
     await db.execute(
         delete(RefreshToken).where(RefreshToken.token == data.refresh_token)
     )
@@ -96,6 +99,7 @@ async def change_password(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
+    """Change the password by providing the old and the new one."""
     if not verify_password(data.old_password, user.hashed_password):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Old password is incorrect")
     if data.old_password == data.new_password:
@@ -113,6 +117,7 @@ async def change_password(
 async def forgot_password(
     data: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)
 ) -> MessageResponse:
+    """Email a password reset token to an active account."""
     user = await db.scalar(select(User).where(User.email == data.email.lower()))
     if user is not None and user.is_active:
         await db.execute(
@@ -136,6 +141,7 @@ async def forgot_password(
 async def reset_password(
     data: ResetPasswordRequest, db: AsyncSession = Depends(get_db)
 ) -> MessageResponse:
+    """Set a new password using a reset token from the email."""
     row = await db.scalar(
         select(PasswordResetToken).where(PasswordResetToken.token == data.token)
     )
